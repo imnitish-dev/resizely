@@ -1,6 +1,6 @@
 # Third-party notices
 
-The native builds (`native/*.node`) include **libwebp** by Google, used for WebP encoding and decoding. Its license:
+The native binaries and the WebAssembly build include **libwebp** by Google, used for WebP encoding and decoding. Its license:
 
 ```
 Copyright (c) 2010, Google Inc. All rights reserved.

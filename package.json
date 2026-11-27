@@ -1,7 +1,7 @@
 {
   "name": "resizely",
   "version": "0.0.0",
-  "description": "Fast image thumbnails and conversion (working name)",
+  "description": "Resize and convert images (JPEG, PNG, WebP, AVIF, HEIC, GIF, TIFF, JPEG XL…) as fast as sharp or faster, with far less memory. Node, Bun, Deno, browsers and edge.",
   "license": "MIT",
   "type": "module",
   "repository": {
@@ -63,12 +63,20 @@
     "image",
     "resize",
     "thumbnail",
+    "convert",
     "jpeg",
     "png",
     "webp",
+    "avif",
+    "heic",
+    "heif",
+    "gif",
+    "tiff",
+    "jxl",
     "sharp",
     "rust",
-    "wasm"
+    "wasm",
+    "bulk"
   ],
   "napi": {
     "binaryName": "resizely",
