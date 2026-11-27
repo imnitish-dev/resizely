@@ -160,8 +160,9 @@ test('resizeMany: one result per input, in order, errors in place', async () => 
 test('CLI converts a folder', { skip: process.env.RESIZELY_FORCE_WASM && 'CLI is for Node' }, async () => {
   const { execFileSync } = await import('node:child_process');
   const out = fs.mkdtempSync(`${(await import('node:os')).tmpdir()}/resizely-cli-`);
-  const cli = new URL('../bin/resizely.js', import.meta.url).pathname;
-  const log = execFileSync(process.execPath, [cli, new URL('fixtures', import.meta.url).pathname, '-w', '40', '-f', 'webp', '-o', out], { encoding: 'utf8' });
+  const { fileURLToPath } = await import('node:url');
+  const cli = fileURLToPath(new URL('../bin/resizely.js', import.meta.url));
+  const log = execFileSync(process.execPath, [cli, fileURLToPath(new URL('fixtures', import.meta.url)), '-w', '40', '-f', 'webp', '-o', out], { encoding: 'utf8' });
   assert.match(log, /^11 converted/);
   assert.equal(metadata(fs.readFileSync(`${out}/small.heic.webp`)).width, 40);
   fs.rmSync(out, { recursive: true });
