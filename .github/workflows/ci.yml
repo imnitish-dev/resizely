@@ -79,7 +79,7 @@ jobs:
       - run: npm ci
       - run: npx napi build --platform --release --features napi --output-dir native --target ${{ matrix.target }} ${{ matrix.flags }}
         # libwebp is C99; napi-rs's cross GCC for linux-x64-gnu defaults to C89.
-        env: { CFLAGS_x86_64_unknown_linux_gnu: -std=gnu99 -DWEBP_USE_THREAD } # replaces CFLAGS from .cargo/config.toml
+        env: { CFLAGS_x86_64_unknown_linux_gnu: -std=gnu99 }
       - uses: actions/upload-artifact@v7
         with:
           name: native-${{ matrix.target }}
@@ -93,10 +93,10 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
-        with: { targets: wasm32-unknown-unknown }
+        with: { targets: wasm32-unknown-unknown, components: llvm-tools } # llvm-ar, for libwebp's wasm objects
       - uses: taiki-e/install-action@v2
         with: { tool: wasm-bindgen-cli@0.2.130 }
-      - run: npm run build:wasm
+      - run: npm run build:wasm # libwebp's C is compiled by the runner's clang
       - uses: actions/upload-artifact@v7
         with:
           name: wasm

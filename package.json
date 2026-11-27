@@ -49,6 +49,7 @@
     }
   },
   "files": [
+    "bin",
     "lib",
     "wasm/resizely.js",
     "wasm/resizely_bg.wasm",
@@ -82,11 +83,14 @@
   },
   "scripts": {
     "build:native": "napi build --platform --release --features napi --output-dir native --no-js",
-    "build:wasm": "cargo build --release --target wasm32-unknown-unknown --features wasm && wasm-bindgen target/wasm32-unknown-unknown/release/resizely.wasm --target web --out-dir wasm --out-name resizely",
+    "build:wasm": "sh scripts/build-wasm.sh",
     "build": "npm run build:native && npm run build:wasm",
     "test": "node --test test/*.test.js"
   },
   "devDependencies": {
     "@napi-rs/cli": "^3.11.1"
+  },
+  "bin": {
+    "resizely": "bin/resizely.js"
   }
 }

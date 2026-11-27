@@ -28,20 +28,21 @@ avif-parse = "2"
 heif-oxide = "0.2"
 jxl-oxide = { version = "0.12", default-features = false, features = ["image"] }
 
-# Native: multithreaded JPEG decoding and libwebp (lossy + lossless WebP).
-[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
-jpeg-decoder = "0.3"
+# libwebp, also in WASM: wasm-libc/ has the C headers and src/wasm_libc.rs the few C functions it calls.
 webp = { version = "0.3", default-features = false }
 libwebp-sys = "0.9" # for scaled decoding (shrink-on-load), which the webp crate does not expose
+
+# Native: multithreaded JPEG decoding.
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+jpeg-decoder = "0.3"
 tiff = "0.11" # strips decoded in parallel
-avif-decode = "3" # rav1d needs libc, so AVIF decoding is native-only for now
+avif-decode = { version = "3", default-features = false } # rav1d needs libc, so AVIF decoding is native-only for now
 ravif = { version = "0.13", features = ["asm", "threading"] }
 jxl-oxide = { version = "0.12", features = ["rayon"] }
 
-# WASM: no threads, and pure-Rust WebP (libwebp's C needs a libc that wasm32 lacks).
+# WASM: no threads.
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 jpeg-decoder = { version = "0.3", default-features = false }
-image-webp = "0.2"
 
 [build-dependencies]
 napi-build = "2"

@@ -4,6 +4,9 @@
 //! produces a 1/2, 1/4 or 1/8 size image directly, so most pixels are never made) and SIMD
 //! resizing; memory stays low because the full-size image usually never exists.
 
+#[cfg(any(target_arch = "wasm32", test))]
+mod wasm_libc;
+
 use fast_image_resize::{images::Image, FilterType, PixelType, ResizeAlg, ResizeOptions, Resizer};
 
 pub type Result<T> = std::result::Result<T, String>;
@@ -755,8 +758,7 @@ fn png_shrink_on_load<R: std::io::BufRead + std::io::Seek>(
     Ok((ow, oh, out))
 }
 
-/// WebP: libwebp natively; pure Rust in WASM (decodes everything, encodes lossless only).
-#[cfg(not(target_arch = "wasm32"))]
+/// WebP via libwebp, natively and in WASM.
 mod webp_codec {
     use super::Result;
     /// (width, height, has_alpha, animated)
@@ -808,39 +810,6 @@ mod webp_codec {
             .encode_simple(false, quality as f32)
             .map_err(|e| format!("WebP encode failed: {e:?}"))?
             .to_vec())
-    }
-}
-#[cfg(target_arch = "wasm32")]
-mod webp_codec {
-    use super::Result;
-    use image_webp::{ColorType, WebPDecoder, WebPEncoder};
-    use std::io::Cursor;
-    pub fn info(b: &[u8]) -> Result<(u32, u32, bool, bool)> {
-        let d = WebPDecoder::new(Cursor::new(b)).map_err(|e| format!("invalid WebP: {e}"))?;
-        let (w, h) = d.dimensions();
-        Ok((w, h, d.has_alpha(), d.is_animated()))
-    }
-    /// image-webp can't scale while decoding, so `_k` is ignored here.
-    pub fn decode(b: &[u8], _k: u32) -> Result<(u32, u32, u8, Vec<u8>)> {
-        let mut d = WebPDecoder::new(Cursor::new(b)).map_err(|e| format!("invalid WebP: {e}"))?;
-        let (w, h) = d.dimensions();
-        let mut buf = vec![0; d.output_buffer_size().ok_or("WebP too large")?];
-        d.read_image(&mut buf)
-            .map_err(|e| format!("invalid WebP: {e}"))?;
-        Ok((w, h, if d.has_alpha() { 4 } else { 3 }, buf))
-    }
-    /// Lossless only (no pure-Rust lossy encoder yet), so `quality` is ignored here.
-    pub fn encode(px: &[u8], w: u32, h: u32, channels: u8, _quality: u8) -> Result<Vec<u8>> {
-        let mut out = Vec::new();
-        let ct = if channels == 4 {
-            ColorType::Rgba8
-        } else {
-            ColorType::Rgb8
-        };
-        WebPEncoder::new(&mut out)
-            .encode(px, w, h, ct)
-            .map_err(|e| format!("WebP encode failed: {e}"))?;
-        Ok(out)
     }
 }
 
