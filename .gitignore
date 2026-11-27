@@ -4,3 +4,4 @@ native/
 wasm/
 THIRD-PARTY-LICENSES.md
 *.tgz
+bench/img/

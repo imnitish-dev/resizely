@@ -9,6 +9,10 @@ version = 2
 # Permissive licenses only. Add a crate-specific exception (with a reason) rather than widening this.
 allow = ["MIT", "Apache-2.0", "Unicode-3.0"]
 confidence-threshold = 0.9
+# IJG is permissive (credit the Independent JPEG Group; done in README and THIRD-PARTY-LICENSES).
+exceptions = [
+  { name = "jpeg-encoder", allow = ["IJG"] },
+]
 
 [bans]
 multiple-versions = "warn"

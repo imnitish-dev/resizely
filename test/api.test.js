@@ -2,18 +2,111 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import fs from 'node:fs';
-import { greet, backend } from 'template-pkg';
+import zlib from 'node:zlib';
+import { resize, resizeSync, metadata, backend } from 'img-wip';
+
+const fixture = (f) => fs.readFileSync(new URL(`fixtures/${f}`, import.meta.url));
+const jpg = fixture('photo.jpg'); // 600x400
+const png = fixture('photo.png'); // 600x400
+
+// A w*h RGBA PNG, built by hand so the test needs no image library.
+function rgbaPng(w, h, pixel) {
+  const crcTable = Array.from({ length: 256 }, (_, n) => { let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1; return c >>> 0; });
+  const crc = (b) => { let c = 0xffffffff; for (const x of b) c = crcTable[(c ^ x) & 0xff] ^ (c >>> 8); return (c ^ 0xffffffff) >>> 0; };
+  const chunk = (type, data) => {
+    const td = Buffer.concat([Buffer.from(type), data]);
+    const len = Buffer.alloc(4); len.writeUInt32BE(data.length);
+    const c = Buffer.alloc(4); c.writeUInt32BE(crc(td));
+    return Buffer.concat([len, td, c]);
+  };
+  const ihdr = Buffer.alloc(13); ihdr.writeUInt32BE(w, 0); ihdr.writeUInt32BE(h, 4); ihdr.set([8, 6, 0, 0, 0], 8);
+  const raw = Buffer.alloc((w * 4 + 1) * h);
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) raw.set(pixel(x, y), y * (w * 4 + 1) + 1 + x * 4);
+  return Buffer.concat([Buffer.from('\x89PNG\r\n\x1a\n', 'latin1'), chunk('IHDR', ihdr), chunk('IDAT', zlib.deflateSync(raw)), chunk('IEND', Buffer.alloc(0))]);
+}
 
 test(`backend is ${backend}`, () => {
   assert.ok(['native', 'wasm'].includes(backend));
   // CI sets this so a missing or broken native binary fails loudly instead of silently using WASM.
-  if (process.env.TEMPLATE_PKG_EXPECT) assert.equal(backend, process.env.TEMPLATE_PKG_EXPECT);
+  if (process.env.IMG_WIP_EXPECT) assert.equal(backend, process.env.IMG_WIP_EXPECT);
 });
 
-test('greet', () => assert.equal(greet('you'), 'Hello, you!'));
+test('metadata reads the header', () => {
+  assert.deepEqual(metadata(jpg), { format: 'jpeg', width: 600, height: 400, hasAlpha: false, orientation: 1 });
+  assert.deepEqual(metadata(png), { format: 'png', width: 600, height: 400, hasAlpha: false, orientation: 1 });
+  assert.deepEqual(metadata(rgbaPng(3, 2, () => [1, 2, 3, 4])), { format: 'png', width: 3, height: 2, hasAlpha: true, orientation: 1 });
+});
+
+test('resize: sizes for every fit', async () => {
+  const size = async (o) => { const m = metadata(await resize(jpg, o)); return [m.width, m.height]; };
+  assert.deepEqual(await size({ width: 300 }), [300, 200]);
+  assert.deepEqual(await size({ height: 100 }), [150, 100]);
+  assert.deepEqual(await size({ width: 100, height: 100 }), [100, 100]); // cover (default)
+  assert.deepEqual(await size({ width: 100, height: 100, fit: 'inside' }), [100, 67]);
+  assert.deepEqual(await size({ width: 50, height: 120, fit: 'fill' }), [50, 120]);
+  assert.deepEqual(await size({ width: 1200 }), [1200, 800]); // enlarging works too
+});
+
+test('converts between JPEG, PNG and WebP', async () => {
+  for (const input of [jpg, png, rgbaPng(40, 30, (x) => [x * 6, 0, 0, x < 20 ? 255 : 0])]) {
+    for (const format of ['jpeg', 'png', 'webp']) {
+      const out = await resize(input, { width: 20, format });
+      assert.equal(metadata(out).format, format);
+      assert.equal(metadata(out).width, 20);
+      metadata(resizeSync(out, { width: 10, format: 'png' })); // every output decodes again
+    }
+  }
+});
+
+test('output keeps the input format by default; alpha survives PNG and WebP', async () => {
+  assert.equal(metadata(await resize(jpg, { width: 50 })).format, 'jpeg');
+  const transparent = rgbaPng(40, 40, () => [0, 0, 0, 0]);
+  assert.equal(metadata(await resize(transparent, { width: 20 })).hasAlpha, true);
+  assert.equal(metadata(await resize(transparent, { width: 20, format: 'webp' })).hasAlpha, true);
+});
+
+// Insert an EXIF APP1 segment with the given orientation right after the JPEG's SOI marker.
+function withOrientation(jpeg, o) {
+  const tiff = Buffer.from([0x49, 0x49, 0x2a, 0, 8, 0, 0, 0, 1, 0, 0x12, 0x01, 3, 0, 1, 0, 0, 0, o, 0, 0, 0, 0, 0, 0, 0]);
+  const body = Buffer.concat([Buffer.from('Exif\0\0', 'latin1'), tiff]);
+  const head = Buffer.from([0xff, 0xe1, 0, 0]); head.writeUInt16BE(body.length + 2, 2);
+  return Buffer.concat([jpeg.subarray(0, 2), head, body, jpeg.subarray(2)]);
+}
+
+test('EXIF orientation: phone photos come out upright', async () => {
+  const rotated = withOrientation(jpg, 6); // stored 600x400, displayed 400x600
+  assert.deepEqual(metadata(rotated), { format: 'jpeg', width: 400, height: 600, hasAlpha: false, orientation: 6 });
+  const out = metadata(await resize(rotated, { width: 100 }));
+  assert.deepEqual([out.width, out.height, out.orientation], [100, 150, 1]);
+  const box = metadata(await resize(rotated, { width: 300, height: 100, fit: 'inside' }));
+  assert.deepEqual([box.width, box.height], [67, 100]);
+});
+
+test('quality changes JPEG size', async () => {
+  const lo = await resize(jpg, { width: 300, quality: 30 });
+  const hi = await resize(jpg, { width: 300, quality: 95 });
+  assert.ok(lo.length < hi.length, `${lo.length} < ${hi.length}`);
+});
+
+test('clear errors for bad input and options', async () => {
+  await assert.rejects(resize(Buffer.from('not an image'), { width: 10 }), /unsupported input/);
+  await assert.rejects(resize(jpg.subarray(0, 300), { width: 10 }), /invalid JPEG/);
+  await assert.rejects(resize(jpg, { width: 10, format: 'gif' }), /unknown format/);
+  await assert.rejects(resize(jpg, { width: 10, fit: 'contain' }), /unknown fit/);
+  await assert.rejects(resize(jpg, { width: 10, quality: 0 }), /quality/);
+  assert.throws(() => resizeSync('a string'), /Buffer, Uint8Array or ArrayBuffer/);
+});
+
+test('accepts ArrayBuffer and Uint8Array views', async () => {
+  const view = new Uint8Array(jpg.buffer, jpg.byteOffset, jpg.byteLength);
+  const ab = view.slice().buffer;
+  assert.equal(metadata(await resize(ab, { width: 30 })).width, 30);
+  assert.equal(metadata(resizeSync(view, { width: 30 })).width, 30);
+});
 
 test('CommonJS require works too', () => {
-  assert.equal(createRequire(import.meta.url)('template-pkg').greet('cjs'), 'Hello, cjs!');
+  const cjs = createRequire(import.meta.url)('img-wip');
+  assert.equal(cjs.metadata(jpg).width, 600);
 });
 
 test('index.d.cts matches index.d.ts', () => {

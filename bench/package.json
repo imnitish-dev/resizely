@@ -1,8 +1,10 @@
 {
-  "name": "template-pkg-bench",
+  "name": "img-wip-bench",
   "private": true,
   "type": "module",
   "dependencies": {
-    "template-pkg": "file:.."
+    "img-wip": "file:..",
+    "sharp": "^0.35.5",
+    "@napi-rs/image": "^1.16.0"
   }
 }

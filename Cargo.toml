@@ -1,5 +1,5 @@
 [package]
-name = "template-pkg"
+name = "img-wip"
 version = "0.0.0"
 edition = "2021"
 license = "MIT"
@@ -13,9 +13,23 @@ napi = ["dep:napi", "dep:napi-derive"]
 wasm = ["dep:wasm-bindgen"]
 
 [dependencies]
+fast_image_resize = "6"
+jpeg-encoder = "0.7"
+png = "0.18"
+moxcms = "0.9"
 napi = { version = "3", default-features = false, features = ["napi4"], optional = true }
 napi-derive = { version = "3", optional = true }
 wasm-bindgen = { version = "=0.2.130", optional = true }
+
+# Native: multithreaded JPEG decoding and libwebp (lossy + lossless WebP).
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+jpeg-decoder = "0.3"
+webp = { version = "0.3", default-features = false }
+
+# WASM: no threads, and pure-Rust WebP (libwebp's C needs a libc that wasm32 lacks).
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+jpeg-decoder = { version = "0.3", default-features = false }
+image-webp = "0.2"
 
 [build-dependencies]
 napi-build = "2"
