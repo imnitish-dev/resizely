@@ -420,6 +420,13 @@ fn decode(input: &[u8], need: impl Fn(u32, u32) -> Result<(u32, u32)>) -> Result
             let i = d.info().ok_or("invalid JPEG")?;
             check_size(i.width as u64, i.height as u64)?;
             let (nw, nh) = need(i.width as u32, i.height as u32)?;
+            // jpeg-decoder only scales by 1/2, 1/4 or 1/8: when the result must be over half
+            // size it decodes everything, and zune-jpeg does that ~3x faster.
+            if nw * 2 > i.width as u32 || nh * 2 > i.height as u32 {
+                if let Some(p) = jpeg_full(input) {
+                    return Ok(p);
+                }
+            }
             if nw < i.width as u32 && nh < i.height as u32 {
                 d.scale(
                     nw.min(u16::MAX as u32) as u16,
@@ -707,6 +714,33 @@ fn tiff_parallel(_: &[u8]) -> Option<Pixels> {
     None // no threads
 }
 
+/// Full-size JPEG decoding with zune-jpeg (SIMD). YCbCr/grey/RGB only; None (fall back to
+/// jpeg-decoder) for CMYK and anything zune-jpeg rejects.
+fn jpeg_full(input: &[u8]) -> Option<Pixels> {
+    use zune_core::{bytestream::ZCursor, colorspace::ColorSpace, options::DecoderOptions};
+    let opts = DecoderOptions::default()
+        .jpeg_set_out_colorspace(ColorSpace::RGB)
+        .set_max_width(usize::MAX)
+        .set_max_height(usize::MAX); // our own pixel limit was checked already
+    let mut d = zune_jpeg::JpegDecoder::new_with_options(ZCursor::new(input), opts);
+    d.decode_headers().ok()?;
+    if !matches!(
+        d.input_colorspace()?,
+        ColorSpace::YCbCr | ColorSpace::Luma | ColorSpace::RGB
+    ) {
+        return None;
+    }
+    let data = d.decode().ok()?;
+    let (w, h) = d.dimensions()?;
+    (data.len() == w * h * 3).then(|| Pixels {
+        w: w as u32,
+        h: h as u32,
+        channels: 3,
+        data,
+        icc: d.icc_profile(),
+    })
+}
+
 /// PNG's equivalent of JPEG shrink-on-load: read rows one at a time and average each k×k block
 /// as it streams in, so the full-size image is never held in memory. Alpha-weighted, so
 /// transparent pixels don't bleed their (invisible) colour into the result. The last
@@ -882,8 +916,29 @@ fn to_srgb(p: &mut Pixels) {
     ) else {
         return;
     };
+    // Rows are independent: split big images across cores (one thread in WASM).
     let mut out = vec![0; p.data.len()];
-    if t.transform(&p.data, &mut out).is_ok() {
+    let threads = if cfg!(target_arch = "wasm32") || p.data.len() < 1 << 20 {
+        1
+    } else {
+        std::thread::available_parallelism().map_or(1, |n| n.get())
+    };
+    let chunk = (p.h as usize).div_ceil(threads) * p.w as usize * p.channels as usize;
+    let ok = threads == 1 && t.transform(&p.data, &mut out).is_ok()
+        || threads > 1
+            && std::thread::scope(|s| {
+                let jobs: Vec<_> = p
+                    .data
+                    .chunks(chunk)
+                    .zip(out.chunks_mut(chunk))
+                    .map(|(src, dst)| {
+                        let t = &t;
+                        s.spawn(move || t.transform(src, dst).is_ok())
+                    })
+                    .collect();
+                jobs.into_iter().all(|j| j.join().unwrap_or(false))
+            });
+    if ok {
         p.data = out;
     }
 }
@@ -922,8 +977,9 @@ fn encode(p: &Pixels, format: Format, quality: u8) -> Result<Vec<u8>> {
             } else {
                 &p.data
             };
-            jpeg_encoder::Encoder::new(&mut out, quality)
-                .encode(rgb, w, h, jpeg_encoder::ColorType::Rgb)
+            let mut e = jpeg_encoder::Encoder::new(&mut out, quality);
+            e.set_optimized_huffman_tables(true); // per-image tables, as sharp/libjpeg do: smaller files, same pixels
+            e.encode(rgb, w, h, jpeg_encoder::ColorType::Rgb)
                 .map_err(|e| e.to_string())?;
         }
         Format::Png => {

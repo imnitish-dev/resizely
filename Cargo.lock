@@ -1407,6 +1407,8 @@ dependencies = [
  "tiff",
  "wasm-bindgen",
  "webp",
+ "zune-core",
+ "zune-jpeg",
 ]
 
 [[package]]
