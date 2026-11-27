@@ -28,6 +28,9 @@ jobs:
         run: test "v$(node -p "require('./package.json').version")" = "$GITHUB_REF_NAME"
       - uses: actions/download-artifact@v8
         with: { name: resizely-tarball }
-      - run: npm publish ./resizely-*.tgz --provenance --access public
+      - name: Platform packages first, so the main package's optionalDependencies resolve
+        run: |
+          for t in resizely-*-*.tgz; do npm publish "./$t" --provenance --access public; done
+          npm publish ./resizely-[0-9]*.tgz --provenance --access public
       - run: gh release create "$GITHUB_REF_NAME" ./resizely-*.tgz --generate-notes
         env: { GH_TOKEN: '${{ github.token }}' }

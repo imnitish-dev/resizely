@@ -1,6 +1,7 @@
 target/
 node_modules/
 native/
+npm/
 wasm/
 THIRD-PARTY-LICENSES.md
 *.tgz

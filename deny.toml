@@ -7,11 +7,15 @@ yanked = "deny"
 [licenses]
 version = 2
 # Permissive licenses only. Add a crate-specific exception (with a reason) rather than widening this.
-allow = ["MIT", "Apache-2.0", "Unicode-3.0"]
+allow = ["MIT", "Apache-2.0", "Unicode-3.0", "BSD-2-Clause", "BSD-3-Clause", "Zlib", "CC0-1.0"]
 confidence-threshold = 0.9
 # IJG is permissive (credit the Independent JPEG Group; done in README and THIRD-PARTY-LICENSES).
 exceptions = [
   { name = "jpeg-encoder", allow = ["IJG"] },
+  # MPL-2.0 is per-file copyleft: fine to link unmodified; its source is on crates.io.
+  { name = "avif-parse", allow = ["MPL-2.0"] },
+  # Only reachable through a fuzzing feature we never enable; not compiled into the binaries.
+  { name = "libfuzzer-sys", allow = ["NCSA"] },
 ]
 
 [bans]

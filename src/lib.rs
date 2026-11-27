@@ -16,7 +16,18 @@ pub enum Format {
     Jpeg,
     Png,
     Webp,
+    Avif,
+    Heic,
+    Gif,
+    Tiff,
+    Bmp,
+    Ico,
+    Qoi,
+    Pnm,
+    Jxl,
 }
+
+const FORMATS: &str = "jpeg, png, webp, avif, heic, gif, tiff, bmp, ico, qoi, pnm or jxl";
 
 impl Format {
     pub fn sniff(b: &[u8]) -> Result<Format> {
@@ -26,26 +37,86 @@ impl Format {
             Ok(Format::Png)
         } else if b.len() >= 12 && &b[0..4] == b"RIFF" && &b[8..12] == b"WEBP" {
             Ok(Format::Webp)
+        } else if b.starts_with(&[0xff, 0x0a]) || b.starts_with(b"\0\0\0\x0cJXL \r\n\x87\n") {
+            Ok(Format::Jxl)
+        } else if let Some(f) = Format::sniff_heif(b) {
+            Ok(f)
         } else {
-            Err("unsupported input: expected a JPEG, PNG or WebP image".into())
+            use image::ImageFormat as I;
+            match image::guess_format(b) {
+                Ok(I::Gif) => Ok(Format::Gif),
+                Ok(I::Tiff) => Ok(Format::Tiff),
+                Ok(I::Bmp) => Ok(Format::Bmp),
+                Ok(I::Ico) => Ok(Format::Ico),
+                Ok(I::Qoi) => Ok(Format::Qoi),
+                Ok(I::Pnm) => Ok(Format::Pnm),
+                _ => Err(format!("unsupported input: expected a {FORMATS} image")),
+            }
+        }
+    }
+    /// AVIF and HEIC share the HEIF container; the `ftyp` brands say which codec is inside.
+    fn sniff_heif(b: &[u8]) -> Option<Format> {
+        let len = u32::from_be_bytes(b.get(0..4)?.try_into().ok()?) as usize;
+        if b.get(4..8)? != b"ftyp" {
+            return None;
+        }
+        let brands: Vec<&[u8]> = b.get(8..len.min(b.len()))?.chunks_exact(4).collect();
+        let has = |set: &[&[u8; 4]]| brands.iter().any(|x| set.iter().any(|s| *x == &s[..]));
+        if has(&[b"avif", b"avis"]) {
+            Some(Format::Avif)
+        } else if has(&[
+            b"heic", b"heix", b"heim", b"heis", b"hevc", b"hevx", b"mif1",
+        ]) {
+            Some(Format::Heic)
+        } else {
+            None
         }
     }
     pub fn parse(s: &str) -> Result<Format> {
-        match s {
-            "jpeg" | "jpg" => Ok(Format::Jpeg),
-            "png" => Ok(Format::Png),
-            "webp" => Ok(Format::Webp),
-            _ => Err(format!(
-                "unknown format \"{s}\": use \"jpeg\", \"png\" or \"webp\""
-            )),
-        }
+        Ok(match s {
+            "jpeg" | "jpg" => Format::Jpeg,
+            "png" => Format::Png,
+            "webp" => Format::Webp,
+            "avif" => Format::Avif,
+            "gif" => Format::Gif,
+            "tiff" | "tif" => Format::Tiff,
+            "bmp" => Format::Bmp,
+            "ico" => Format::Ico,
+            "qoi" => Format::Qoi,
+            "heic" | "heif" | "jxl" | "pnm" => {
+                return Err(format!("\"{s}\" can be read but not written: use jpeg, png, webp, avif, gif, tiff, bmp, ico or qoi"))
+            }
+            _ => return Err(format!("unknown format \"{s}\": use jpeg, png, webp, avif, gif, tiff, bmp, ico or qoi")),
+        })
     }
     pub fn name(self) -> &'static str {
         match self {
             Format::Jpeg => "jpeg",
             Format::Png => "png",
             Format::Webp => "webp",
+            Format::Avif => "avif",
+            Format::Heic => "heic",
+            Format::Gif => "gif",
+            Format::Tiff => "tiff",
+            Format::Bmp => "bmp",
+            Format::Ico => "ico",
+            Format::Qoi => "qoi",
+            Format::Pnm => "pnm",
+            Format::Jxl => "jxl",
         }
+    }
+    /// Formats decoded and encoded through the `image` crate's codecs.
+    fn image_format(self) -> Option<image::ImageFormat> {
+        use image::ImageFormat as I;
+        Some(match self {
+            Format::Gif => I::Gif,
+            Format::Tiff => I::Tiff,
+            Format::Bmp => I::Bmp,
+            Format::Ico => I::Ico,
+            Format::Qoi => I::Qoi,
+            Format::Pnm => I::Pnm,
+            _ => return None,
+        })
     }
 }
 
@@ -80,7 +151,7 @@ pub struct Options {
     pub fit: Fit,
     /// Output format; `None` keeps the input's.
     pub format: Option<Format>,
-    /// 1–100, for JPEG and WebP.
+    /// 1–100, for JPEG, WebP and AVIF.
     pub quality: u8,
 }
 
@@ -120,12 +191,13 @@ fn check_size(w: u64, h: u64) -> Result<()> {
 /// Reads dimensions without decoding pixels.
 pub fn metadata(input: &[u8]) -> Result<Info> {
     let format = Format::sniff(input)?;
-    let (width, height, has_alpha) = match format {
+    let exif_o = || exif(input, format).map_or(1, exif_orientation);
+    let (width, height, has_alpha, orientation) = match format {
         Format::Jpeg => {
             let mut d = jpeg_decoder::Decoder::new(input);
             d.read_info().map_err(|e| format!("invalid JPEG: {e}"))?;
             let i = d.info().ok_or("invalid JPEG")?;
-            (i.width as u32, i.height as u32, false)
+            (i.width as u32, i.height as u32, false, exif_o())
         }
         Format::Png => {
             let r = png::Decoder::new(std::io::Cursor::new(input))
@@ -136,14 +208,37 @@ pub fn metadata(input: &[u8]) -> Result<Info> {
                 i.color_type,
                 png::ColorType::Rgba | png::ColorType::GrayscaleAlpha
             ) || i.trns.is_some();
-            (i.width, i.height, alpha)
+            (i.width, i.height, alpha, exif_o())
         }
         Format::Webp => {
             let (w, h, alpha, _) = webp_codec::info(input)?;
-            (w, h, alpha)
+            (w, h, alpha, exif_o())
+        }
+        Format::Avif => {
+            let a =
+                avif_parse::read_avif(&mut &input[..]).map_err(|e| format!("invalid AVIF: {e}"))?;
+            let m = a
+                .primary_item_metadata()
+                .map_err(|e| format!("invalid AVIF: {e}"))?;
+            (
+                m.max_frame_width.get(),
+                m.max_frame_height.get(),
+                a.alpha_item.is_some(),
+                1,
+            )
+        }
+        // heif-oxide reports (and decodes to) the displayed orientation already.
+        Format::Heic => {
+            let m = heif_oxide::read_metadata(input).map_err(|e| format!("invalid HEIC: {e}"))?;
+            (m.width, m.height, m.has_alpha, 1)
+        }
+        _ => {
+            let mut d = codec(input, format)?;
+            let (w, h) = d.dimensions();
+            let o = d.orientation().map_or(1, |o| o.to_exif());
+            (w, h, d.color_type().has_alpha(), o)
         }
     };
-    let orientation = exif(input, format).map_or(1, exif_orientation);
     let (width, height) = if orientation >= 5 {
         (height, width)
     } else {
@@ -156,6 +251,21 @@ pub fn metadata(input: &[u8]) -> Result<Info> {
         has_alpha,
         orientation,
     })
+}
+
+/// Decoder for the formats handled through the `image` crate's interface (incl. JPEG XL).
+fn codec<'a>(input: &'a [u8], format: Format) -> Result<Box<dyn image::ImageDecoder + 'a>> {
+    let err = |e: image::ImageError| format!("invalid {}: {e}", format.name().to_uppercase());
+    let cur = std::io::Cursor::new(input);
+    if format == Format::Jxl {
+        return Ok(Box::new(
+            jxl_oxide::integration::JxlDecoder::new(cur).map_err(err)?,
+        ));
+    }
+    let f = format.image_format().ok_or("not an image-crate format")?;
+    let mut r = image::ImageReader::with_format(cur, f);
+    r.no_limits(); // our own pixel limit is checked before decoding
+    Ok(Box::new(r.into_decoder().map_err(err)?))
 }
 
 /// The EXIF block (starting at the TIFF header), found by walking the file's own structure.
@@ -194,6 +304,7 @@ fn exif(b: &[u8], format: Format) -> Option<&[u8]> {
             None
         }
         Format::Webp => webp_chunk(b, b"EXIF").map(strip),
+        _ => None,
     }
 }
 
@@ -379,7 +490,9 @@ fn decode(input: &[u8], need: impl Fn(u32, u32) -> Result<(u32, u32)>) -> Result
             if animated {
                 return Err("animated WebP is not supported".into());
             }
-            let (w, h, channels, data) = webp_codec::decode(input)?;
+            let (nw, nh) = need(w, h)?;
+            let k = (w / nw.max(1)).min(h / nh.max(1)).max(1);
+            let (w, h, channels, data) = webp_codec::decode(input, k)?;
             Ok(Pixels {
                 w,
                 h,
@@ -388,7 +501,207 @@ fn decode(input: &[u8], need: impl Fn(u32, u32) -> Result<(u32, u32)>) -> Result
                 icc: webp_chunk(input, b"ICCP").map(<[u8]>::to_vec),
             })
         }
+        Format::Avif => avif_decode(input),
+        Format::Heic => {
+            let mut limits = heif_oxide::Limits::default();
+            limits.max_pixels = MAX_PIXELS as usize;
+            let img = heif_oxide::decode_bytes_with(input, &limits)
+                .map_err(|e| format!("invalid HEIC: {e}"))?;
+            let (channels, data) = match img.pixels {
+                heif_oxide::Pixels::Rgb8(v) => (3, v),
+                heif_oxide::Pixels::Rgba8(v) => (4, v),
+                heif_oxide::Pixels::Rgb16(v) => (3, v.iter().map(|&s| (s >> 8) as u8).collect()),
+                heif_oxide::Pixels::Rgba16(v) => (4, v.iter().map(|&s| (s >> 8) as u8).collect()),
+            };
+            Ok(Pixels {
+                w: img.width,
+                h: img.height,
+                channels,
+                data,
+                icc: heif_icc(input),
+            })
+        }
+        format => {
+            let mut d = codec(input, format)?;
+            let (w, h) = d.dimensions();
+            check_size(w as u64, h as u64)?;
+            let icc = d.icc_profile().ok().flatten();
+            if format == Format::Tiff {
+                if let Some(p) = tiff_parallel(input) {
+                    return Ok(Pixels { icc, ..p });
+                }
+            }
+            let alpha = d.color_type().has_alpha();
+            // Multi-frame formats (GIF, ICO, TIFF) give their first frame / largest icon.
+            let img = image::DynamicImage::from_decoder(d)
+                .map_err(|e| format!("invalid {}: {e}", format.name().to_uppercase()))?;
+            let (channels, data) = if alpha {
+                (4, img.into_rgba8().into_raw())
+            } else {
+                (3, img.into_rgb8().into_raw())
+            };
+            Ok(Pixels {
+                w,
+                h,
+                channels,
+                data,
+                icc,
+            })
+        }
     }
+}
+
+/// The ICC profile of a HEIF/AVIF file: `meta` → `iprp` → `ipco` → `colr` of type `prof`/`rICC`.
+fn heif_icc(b: &[u8]) -> Option<Vec<u8>> {
+    // (type, body) of each box in `b`.
+    fn boxes(mut b: &[u8]) -> impl Iterator<Item = (&[u8], &[u8])> {
+        std::iter::from_fn(move || {
+            let size = u32::from_be_bytes(b.get(0..4)?.try_into().ok()?) as usize;
+            let size = if size == 0 { b.len() } else { size }; // 0 = to end of file
+            let (head, rest) = (b.get(4..8)?, b.get(8..size)?);
+            b = &b[size..];
+            Some((head, rest))
+        })
+    }
+    fn child<'a>(b: &'a [u8], t: &[u8]) -> Option<&'a [u8]> {
+        boxes(b).find(|(n, _)| *n == t).map(|(_, body)| body)
+    }
+    let meta = child(b, b"meta")?.get(4..)?; // full box: skip version + flags
+    let ipco = child(child(meta, b"iprp")?, b"ipco")?;
+    boxes(ipco)
+        .filter(|(n, _)| *n == b"colr")
+        .find_map(|(_, c)| matches!(c.get(0..4)?, b"prof" | b"rICC").then(|| c[4..].to_vec()))
+}
+
+/// AVIF decoding uses rav1d, which needs a libc, so it is native-only for now.
+#[cfg(not(target_arch = "wasm32"))]
+fn avif_decode(input: &[u8]) -> Result<Pixels> {
+    use avif_decode::Image as I;
+    let err = |e: avif_decode::Error| format!("invalid AVIF: {e}");
+    let i = metadata(input)?;
+    check_size(i.width as u64, i.height as u64)?;
+    let img = avif_decode::Decoder::from_avif(input)
+        .map_err(err)?
+        .to_image()
+        .map_err(err)?;
+    let hi = |v: u16| (v >> 8) as u8;
+    let (w, h, channels, data): (usize, usize, u8, Vec<u8>) = match img {
+        I::Rgb8(i) => (
+            i.width(),
+            i.height(),
+            3,
+            i.pixels().flat_map(|p| [p.r, p.g, p.b]).collect(),
+        ),
+        I::Rgba8(i) => (
+            i.width(),
+            i.height(),
+            4,
+            i.pixels().flat_map(|p| [p.r, p.g, p.b, p.a]).collect(),
+        ),
+        I::Rgb16(i) => (
+            i.width(),
+            i.height(),
+            3,
+            i.pixels()
+                .flat_map(|p| [hi(p.r), hi(p.g), hi(p.b)])
+                .collect(),
+        ),
+        I::Rgba16(i) => (
+            i.width(),
+            i.height(),
+            4,
+            i.pixels()
+                .flat_map(|p| [hi(p.r), hi(p.g), hi(p.b), hi(p.a)])
+                .collect(),
+        ),
+        I::Gray8(i) => (
+            i.width(),
+            i.height(),
+            3,
+            i.pixels().flat_map(|p| [p.value(); 3]).collect(),
+        ),
+        I::Gray16(i) => (
+            i.width(),
+            i.height(),
+            3,
+            i.pixels().flat_map(|p| [hi(p.value()); 3]).collect(),
+        ),
+    };
+    Ok(Pixels {
+        w: w as u32,
+        h: h as u32,
+        channels,
+        data,
+        icc: heif_icc(input),
+    })
+}
+#[cfg(target_arch = "wasm32")]
+fn avif_decode(_: &[u8]) -> Result<Pixels> {
+    Err("AVIF input is not supported in the WebAssembly build yet (AVIF output is)".into())
+}
+
+/// Most TIFFs are split into strips that compress independently: decode them on every core
+/// (libtiff, inside sharp, reads them one by one). Covers 8-bit RGB/RGBA in strips; anything
+/// else returns None and goes through the regular decoder.
+#[cfg(not(target_arch = "wasm32"))]
+fn tiff_parallel(input: &[u8]) -> Option<Pixels> {
+    use tiff::decoder::{ChunkType, Decoder};
+    use tiff::{tags::Tag, ColorType};
+    let open = || Decoder::new(std::io::Cursor::new(input)).ok();
+    let mut d = open()?;
+    let (w, h) = d.dimensions().ok()?;
+    let ch = match d.colortype().ok()? {
+        ColorType::RGB(8) => 3,
+        ColorType::RGBA(8) => 4,
+        _ => return None,
+    };
+    let chunky = d
+        .find_tag_unsigned::<u16>(Tag::PlanarConfiguration)
+        .ok()?
+        .unwrap_or(1)
+        == 1;
+    if d.get_chunk_type() != ChunkType::Strip || !chunky {
+        return None;
+    }
+    let strips = d.strip_count().ok()? as usize;
+    let row = w as usize * ch;
+    let mut data = vec![0u8; row * h as usize];
+    let per_strip = row * d.chunk_dimensions().1 as usize;
+    let threads = std::thread::available_parallelism()
+        .map_or(1, |n| n.get())
+        .min(strips);
+    if threads < 2 || per_strip == 0 || data.len().div_ceil(per_strip) != strips {
+        return None;
+    }
+    let mut work: Vec<Vec<(u32, &mut [u8])>> = (0..threads).map(|_| Vec::new()).collect();
+    for (i, buf) in data.chunks_mut(per_strip).enumerate() {
+        work[i % threads].push((i as u32, buf));
+    }
+    let ok = std::thread::scope(|s| {
+        let jobs: Vec<_> = work
+            .into_iter()
+            .map(|strips| {
+                s.spawn(move || {
+                    let mut d = open()?;
+                    strips
+                        .into_iter()
+                        .try_for_each(|(i, buf)| d.read_chunk_bytes(i, buf).ok())
+                })
+            })
+            .collect();
+        jobs.into_iter().all(|j| j.join().ok().flatten().is_some())
+    });
+    ok.then_some(Pixels {
+        w,
+        h,
+        channels: ch as u8,
+        data,
+        icc: None,
+    })
+}
+#[cfg(target_arch = "wasm32")]
+fn tiff_parallel(_: &[u8]) -> Option<Pixels> {
+    None // no threads
 }
 
 /// PNG's equivalent of JPEG shrink-on-load: read rows one at a time and average each k×k block
@@ -451,14 +764,39 @@ mod webp_codec {
         let f = webp::BitstreamFeatures::new(b).ok_or("invalid WebP")?;
         Ok((f.width(), f.height(), f.has_alpha(), f.has_animation()))
     }
-    pub fn decode(b: &[u8]) -> Result<(u32, u32, u8, Vec<u8>)> {
-        let img = webp::Decoder::new(b).decode().ok_or("invalid WebP")?;
-        Ok((
-            img.width(),
-            img.height(),
-            if img.is_alpha() { 4 } else { 3 },
-            img.to_vec(),
-        ))
+    /// Decodes at 1/`k` of the size: libwebp scales while decoding, so the full-size image
+    /// never exists (like JPEG's DCT scaling).
+    #[allow(unsafe_code)]
+    pub fn decode(b: &[u8], k: u32) -> Result<(u32, u32, u8, Vec<u8>)> {
+        use libwebp_sys as sys;
+        let (sw, sh, alpha, _) = info(b)?;
+        let (w, h, ch) = ((sw / k).max(1), (sh / k).max(1), if alpha { 4 } else { 3 });
+        let mut out = vec![0u8; w as usize * h as usize * ch];
+        let mut cfg = sys::WebPDecoderConfig::new().map_err(|_| "libwebp version mismatch")?;
+        cfg.options.use_threads = 1;
+        if k > 1 {
+            cfg.options.use_scaling = 1;
+            cfg.options.scaled_width = w as i32;
+            cfg.options.scaled_height = h as i32;
+        }
+        cfg.output.colorspace = if alpha {
+            sys::WEBP_CSP_MODE::MODE_RGBA
+        } else {
+            sys::WEBP_CSP_MODE::MODE_RGB
+        };
+        cfg.output.is_external_memory = 1;
+        cfg.output.u.RGBA = sys::WebPRGBABuffer {
+            rgba: out.as_mut_ptr(),
+            stride: (w as usize * ch) as i32,
+            size: out.len(),
+        };
+        // SAFETY: libwebp writes at most `size` bytes into `out`, which outlives the call;
+        // with external memory there is nothing for libwebp to free.
+        let status = unsafe { sys::WebPDecode(b.as_ptr(), b.len(), &mut cfg) };
+        if status != sys::VP8StatusCode::VP8_STATUS_OK {
+            return Err(format!("invalid WebP (libwebp status {})", status as i32));
+        }
+        Ok((w, h, ch as u8, out))
     }
     pub fn encode(px: &[u8], w: u32, h: u32, channels: u8, quality: u8) -> Result<Vec<u8>> {
         let enc = if channels == 4 {
@@ -482,7 +820,8 @@ mod webp_codec {
         let (w, h) = d.dimensions();
         Ok((w, h, d.has_alpha(), d.is_animated()))
     }
-    pub fn decode(b: &[u8]) -> Result<(u32, u32, u8, Vec<u8>)> {
+    /// image-webp can't scale while decoding, so `_k` is ignored here.
+    pub fn decode(b: &[u8], _k: u32) -> Result<(u32, u32, u8, Vec<u8>)> {
         let mut d = WebPDecoder::new(Cursor::new(b)).map_err(|e| format!("invalid WebP: {e}"))?;
         let (w, h) = d.dimensions();
         let mut buf = vec![0; d.output_buffer_size().ok_or("WebP too large")?];
@@ -591,6 +930,14 @@ fn flatten(p: &Pixels) -> Vec<u8> {
         .collect()
 }
 
+fn color_type(p: &Pixels) -> image::ExtendedColorType {
+    if p.channels == 4 {
+        image::ExtendedColorType::Rgba8
+    } else {
+        image::ExtendedColorType::Rgb8
+    }
+}
+
 fn encode(p: &Pixels, format: Format, quality: u8) -> Result<Vec<u8>> {
     let mut out = Vec::new();
     match format {
@@ -622,6 +969,54 @@ fn encode(p: &Pixels, format: Format, quality: u8) -> Result<Vec<u8>> {
                 .map_err(|e| e.to_string())?;
         }
         Format::Webp => out = webp_codec::encode(&p.data, p.w, p.h, p.channels, quality)?,
+        Format::Avif => {
+            use rgb::FromSlice;
+            // Speed 6 of 1–10: close to sharp's default effort for a fraction of the time.
+            let enc = ravif::Encoder::new()
+                .with_quality(quality as f32)
+                .with_alpha_quality(quality as f32)
+                .with_speed(6);
+            let (w, h) = (p.w as usize, p.h as usize);
+            let r = if p.channels == 4 {
+                enc.encode_rgba(ravif::Img::new(p.data.as_rgba(), w, h))
+            } else {
+                enc.encode_rgb(ravif::Img::new(p.data.as_rgb(), w, h))
+            };
+            out = r.map_err(|e| format!("AVIF encode failed: {e}"))?.avif_file;
+        }
+        Format::Gif => {
+            // Speed 10 of 1–30 (NeuQuant palette); image's default of 1 is ~5x slower for no visible gain.
+            image::codecs::gif::GifEncoder::new_with_speed(&mut out, 10)
+                .encode(&p.data, p.w, p.h, color_type(p))
+                .map_err(|e| e.to_string())?;
+        }
+        Format::Heic | Format::Jxl | Format::Pnm => {
+            return Err(format!("{} output is not supported", format.name()))
+        }
+        f => {
+            let f = f.image_format().ok_or("unsupported output")?;
+            // ICO readers (Windows, image-rs) expect RGBA icons.
+            let rgba;
+            let (data, ct) = if f == image::ImageFormat::Ico && p.channels == 3 {
+                rgba = p
+                    .data
+                    .chunks_exact(3)
+                    .flat_map(|c| [c[0], c[1], c[2], 255])
+                    .collect::<Vec<_>>();
+                (&rgba[..], image::ExtendedColorType::Rgba8)
+            } else {
+                (&p.data[..], color_type(p))
+            };
+            image::write_buffer_with_format(
+                &mut std::io::Cursor::new(&mut out),
+                data,
+                p.w,
+                p.h,
+                ct,
+                f,
+            )
+            .map_err(|e| e.to_string())?;
+        }
     }
     Ok(out)
 }
@@ -631,13 +1026,16 @@ pub fn transform(input: &[u8], o: &Options) -> Result<Vec<u8>> {
     if !(1..=100).contains(&o.quality) {
         return Err("quality must be between 1 and 100".into());
     }
-    let out_format = match o.format {
-        Some(f) => f,
-        None => Format::sniff(input)?,
+    let info = metadata(input)?;
+    // Formats that can't be written default to JPEG, or PNG when there is transparency.
+    let out_format = match (o.format, info.format) {
+        (Some(f), _) => f,
+        (None, Format::Heic | Format::Jxl | Format::Pnm) if info.has_alpha => Format::Png,
+        (None, Format::Heic | Format::Jxl | Format::Pnm) => Format::Jpeg,
+        (None, f) => f,
     };
     // Sizes are for the image as displayed; the pixels are stored rotated when orientation >= 5,
     // so swap the requested box into the stored frame and rotate the (small) result at the end.
-    let info = metadata(input)?;
     let swap = info.orientation >= 5;
     let stored = Options {
         width: if swap { o.height } else { o.width },
@@ -665,6 +1063,32 @@ pub fn transform(input: &[u8], o: &Options) -> Result<Vec<u8>> {
     let mut px = orient(resize(px, w, h, o.fit)?, info.orientation);
     to_srgb(&mut px);
     encode(&px, out_format, o.quality)
+}
+
+/// Many images with the same options, spread over every core. One result per input, in order.
+pub fn transform_many<I: AsRef<[u8]> + Sync>(inputs: &[I], o: &Options) -> Vec<Result<Vec<u8>>> {
+    use std::sync::{
+        atomic::{AtomicUsize, Ordering},
+        Mutex,
+    };
+    let next = AtomicUsize::new(0);
+    let out: Vec<Mutex<Option<Result<Vec<u8>>>>> =
+        inputs.iter().map(|_| Mutex::new(None)).collect();
+    let threads = std::thread::available_parallelism()
+        .map_or(1, |n| n.get())
+        .min(inputs.len());
+    std::thread::scope(|s| {
+        for _ in 0..threads {
+            s.spawn(|| loop {
+                let i = next.fetch_add(1, Ordering::Relaxed);
+                let Some(input) = inputs.get(i) else { break };
+                *out[i].lock().unwrap() = Some(transform(input.as_ref(), o));
+            });
+        }
+    });
+    out.into_iter()
+        .map(|m| m.into_inner().unwrap().unwrap())
+        .collect()
 }
 
 // Both bindings expose the same raw API; lib/api.js turns it into the public one.
@@ -720,6 +1144,38 @@ mod node {
     ) -> napi::Result<AsyncTask<Transform>> {
         let o = super::options(width, height, fit, format, quality).map_err(Error::from_reason)?;
         Ok(AsyncTask::new(Transform(input, o)))
+    }
+
+    /// Holds references to the caller's buffers; results are a Buffer or an error message each.
+    pub struct TransformMany(Vec<Uint8Array>, super::Options);
+    impl Task for TransformMany {
+        type Output = Vec<std::result::Result<Vec<u8>, String>>;
+        type JsValue = Vec<Either<Buffer, String>>;
+        fn compute(&mut self) -> napi::Result<Self::Output> {
+            Ok(super::transform_many(&self.0, &self.1))
+        }
+        fn resolve(&mut self, _: Env, out: Self::Output) -> napi::Result<Self::JsValue> {
+            Ok(out
+                .into_iter()
+                .map(|r| match r {
+                    Ok(b) => Either::A(b.into()),
+                    Err(e) => Either::B(e),
+                })
+                .collect())
+        }
+    }
+
+    #[napi(ts_return_type = "Promise<Array<Buffer | string>>")]
+    pub fn transform_many(
+        inputs: Vec<Uint8Array>,
+        width: Option<u32>,
+        height: Option<u32>,
+        fit: Option<String>,
+        format: Option<String>,
+        quality: Option<u32>,
+    ) -> napi::Result<AsyncTask<TransformMany>> {
+        let o = super::options(width, height, fit, format, quality).map_err(Error::from_reason)?;
+        Ok(AsyncTask::new(TransformMany(inputs, o)))
     }
 
     #[napi]
@@ -1003,5 +1459,23 @@ mod tests {
         let jpg = transform(&out, &opts(None, None, Fit::Cover, Some(Format::Jpeg))).unwrap();
         let mut d = jpeg_decoder::Decoder::new(&jpg[..]);
         assert!(d.decode().unwrap().iter().all(|&v| v > 245)); // white, not black
+    }
+
+    #[test]
+    fn tiff_strips_decode_in_parallel_identically() {
+        // 3 strips of 16 rows (+ a short last one), so the parallel path is the one taken.
+        let (w, h) = (40u32, 40u32);
+        let rgb: Vec<u8> = (0..w * h * 3).map(|i| (i * 7 % 251) as u8).collect();
+        let mut tif = std::io::Cursor::new(Vec::new());
+        let mut enc = tiff::encoder::TiffEncoder::new(&mut tif).unwrap();
+        let mut img = enc
+            .new_image::<tiff::encoder::colortype::RGB8>(w, h)
+            .unwrap();
+        img.rows_per_strip(16).unwrap();
+        img.write_data(&rgb).unwrap();
+        let tif = tif.into_inner();
+        let p = tiff_parallel(&tif).expect("parallel path");
+        assert_eq!((p.w, p.h, p.channels), (w, h, 3));
+        assert_eq!(p.data, rgb);
     }
 }

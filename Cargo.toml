@@ -20,11 +20,23 @@ moxcms = "0.9"
 napi = { version = "3", default-features = false, features = ["napi4"], optional = true }
 napi-derive = { version = "3", optional = true }
 wasm-bindgen = { version = "=0.2.130", optional = true }
+image = { version = "0.25", default-features = false, features = ["gif", "tiff", "bmp", "ico", "qoi", "pnm"] }
+# Formats beyond JPEG/PNG/WebP, all pure Rust (no system libraries, so the WASM build gets them too).
+ravif = { version = "0.13", default-features = false }
+rgb = "0.8"
+avif-parse = "2"
+heif-oxide = "0.2"
+jxl-oxide = { version = "0.12", default-features = false, features = ["image"] }
 
 # Native: multithreaded JPEG decoding and libwebp (lossy + lossless WebP).
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 jpeg-decoder = "0.3"
 webp = { version = "0.3", default-features = false }
+libwebp-sys = "0.9" # for scaled decoding (shrink-on-load), which the webp crate does not expose
+tiff = "0.11" # strips decoded in parallel
+avif-decode = "3" # rav1d needs libc, so AVIF decoding is native-only for now
+ravif = { version = "0.13", features = ["asm", "threading"] }
+jxl-oxide = { version = "0.12", features = ["rayon"] }
 
 # WASM: no threads, and pure-Rust WebP (libwebp's C needs a libc that wasm32 lacks).
 [target.'cfg(target_arch = "wasm32")'.dependencies]

@@ -1,0 +1,3 @@
+# libwebp: let the decoder run its filtering on a second thread (what sharp/libvips does).
+[env]
+CFLAGS = "-DWEBP_USE_THREAD"

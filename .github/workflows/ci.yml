@@ -20,6 +20,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
+      - run: sudo apt-get install -y nasm # rav1e/rav1d (AVIF) x86 assembly
       - run: cargo test
 
   audit:
@@ -66,10 +67,19 @@ jobs:
       - if: matrix.flags == '-x'
         uses: taiki-e/install-action@v2
         with: { tool: cargo-zigbuild }
+      - name: nasm, for the AVIF codecs' x86 assembly
+        if: startsWith(matrix.target, 'x86_64')
+        shell: bash
+        run: |
+          case "$RUNNER_OS" in
+            Linux) sudo apt-get install -y nasm ;;
+            macOS) brew install nasm ;;
+            Windows) choco install nasm -y --no-progress && echo 'C:\Program Files\NASM' >> "$GITHUB_PATH" ;;
+          esac
       - run: npm ci
       - run: npx napi build --platform --release --features napi --output-dir native --target ${{ matrix.target }} ${{ matrix.flags }}
         # libwebp is C99; napi-rs's cross GCC for linux-x64-gnu defaults to C89.
-        env: { CFLAGS_x86_64_unknown_linux_gnu: -std=gnu99 }
+        env: { CFLAGS_x86_64_unknown_linux_gnu: -std=gnu99 -DWEBP_USE_THREAD } # replaces CFLAGS from .cargo/config.toml
       - uses: actions/upload-artifact@v7
         with:
           name: native-${{ matrix.target }}
@@ -171,7 +181,15 @@ jobs:
         with: { tool: cargo-about }
       - name: Third-party notices for the Rust code inside the binaries
         run: cargo about generate --features napi,wasm about.hbs > THIRD-PARTY-LICENSES.md
-      - run: ls native wasm && npm pack && tar -tzf resizely-*.tgz
+      - name: One npm package per platform binary, listed as optionalDependencies
+        run: node scripts/platform-packages.mjs && for d in npm/*/; do npm pack "$d"; done
+      - run: ls native wasm && npm pack && tar -tzf resizely-[0-9]*.tgz
+      - name: Installing the tarballs picks this platform's binary
+        run: |
+          mkdir /tmp/smoke && cd /tmp/smoke && npm init -y >/dev/null
+          npm install "$GITHUB_WORKSPACE"/resizely-linux-x64-gnu-*.tgz "$GITHUB_WORKSPACE"/resizely-[0-9]*.tgz
+          node -e "const r = require('resizely'); if (r.backend !== 'native') process.exit(1); console.log(r.backend)"
+          du -sh node_modules/resizely node_modules/resizely-linux-x64-gnu
       - uses: actions/upload-artifact@v7
         with:
           name: resizely-tarball

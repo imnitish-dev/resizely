@@ -50,7 +50,6 @@
   },
   "files": [
     "lib",
-    "native/*.node",
     "wasm/resizely.js",
     "wasm/resizely_bg.wasm",
     "index.d.ts",

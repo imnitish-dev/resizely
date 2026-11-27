@@ -10,14 +10,20 @@ export interface ResizeOptions {
    * - `'fill'`: stretch to exactly the box
    */
   fit?: 'cover' | 'inside' | 'fill';
-  /** Output format. Defaults to the input's format. JPEG output puts transparent areas on white. */
-  format?: 'jpeg' | 'jpg' | 'png' | 'webp';
-  /** 1–100 for JPEG and WebP. Default 80. */
+  /**
+   * Output format. Defaults to the input's format (HEIC, JPEG XL and PNM, which can only be read,
+   * default to JPEG, or PNG when the image has transparency). JPEG output puts transparent areas on white.
+   */
+  format?: OutputFormat;
+  /** 1–100 for JPEG, WebP and AVIF. Default 80. */
   quality?: number;
 }
 
+export type OutputFormat = 'jpeg' | 'jpg' | 'png' | 'webp' | 'avif' | 'gif' | 'tiff' | 'tif' | 'bmp' | 'ico' | 'qoi';
+export type InputFormat = 'jpeg' | 'png' | 'webp' | 'avif' | 'heic' | 'gif' | 'tiff' | 'bmp' | 'ico' | 'qoi' | 'pnm' | 'jxl';
+
 export interface Metadata {
-  format: 'jpeg' | 'png' | 'webp';
+  format: InputFormat;
   /** Width as displayed (after the EXIF orientation is applied), which is what `resize` works with. */
   width: number;
   /** Height as displayed (after the EXIF orientation is applied). */
@@ -29,10 +35,15 @@ export interface Metadata {
 
 type Input = Uint8Array | ArrayBuffer;
 
-/** Resize and/or convert a JPEG, PNG or WebP image. Work runs off the main thread. */
+/** Resize and/or convert an image. Work runs off the main thread. */
 export function resize(input: Input, options?: ResizeOptions): Promise<Uint8Array>;
 /** Same as `resize`, but blocks until done. */
 export function resizeSync(input: Input, options?: ResizeOptions): Uint8Array;
+/**
+ * Many images with the same options; natively spread over every CPU core in one call.
+ * One entry per input, in order: the output bytes, or an `Error` for an image that failed.
+ */
+export function resizeMany(inputs: Iterable<Input>, options?: ResizeOptions): Promise<Array<Uint8Array | Error>>;
 /** Format and dimensions, read from the header without decoding pixels. */
 export function metadata(input: Input): Metadata;
 /** Which engine is running: the native addon, or the WASM build. */

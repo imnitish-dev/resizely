@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import fs from 'node:fs';
 import zlib from 'node:zlib';
-import { resize, resizeSync, metadata, backend } from 'resizely';
+import { resize, resizeSync, resizeMany, metadata, backend } from 'resizely';
 
 const fixture = (f) => fs.readFileSync(new URL(`fixtures/${f}`, import.meta.url));
 const jpg = fixture('photo.jpg'); // 600x400
@@ -91,7 +91,7 @@ test('quality changes JPEG size', async () => {
 test('clear errors for bad input and options', async () => {
   await assert.rejects(resize(Buffer.from('not an image'), { width: 10 }), /unsupported input/);
   await assert.rejects(resize(jpg.subarray(0, 300), { width: 10 }), /invalid JPEG/);
-  await assert.rejects(resize(jpg, { width: 10, format: 'gif' }), /unknown format/);
+  await assert.rejects(resize(jpg, { width: 10, format: 'svg' }), /unknown format/);
   await assert.rejects(resize(jpg, { width: 10, fit: 'contain' }), /unknown fit/);
   await assert.rejects(resize(jpg, { width: 10, quality: 0 }), /quality/);
   assert.throws(() => resizeSync('a string'), /Buffer, Uint8Array or ArrayBuffer/);
@@ -111,4 +111,48 @@ test('CommonJS require works too', () => {
 
 test('index.d.cts matches index.d.ts', () => {
   assert.equal(fs.readFileSync(new URL('../index.d.cts', import.meta.url), 'utf8'), fs.readFileSync(new URL('../index.d.ts', import.meta.url), 'utf8'));
+});
+
+// Real files written by other encoders (macOS ImageIO, ffmpeg; alpha.jxl is from libjxl's conformance suite).
+const READ = { 'small.avif': 'avif', 'small.heic': 'heic', 'small.gif': 'gif', 'small.tiff': 'tiff', 'small.bmp': 'bmp', 'small.ico': 'ico', 'small.qoi': 'qoi', 'small.ppm': 'pnm', 'alpha.jxl': 'jxl' };
+const WRITE = ['jpeg', 'png', 'webp', 'avif', 'gif', 'tiff', 'bmp', 'ico', 'qoi'];
+// rav1d (AVIF decoding) needs a libc, so the WebAssembly build can't read AVIF yet.
+const canRead = (format) => !(backend === 'wasm' && format === 'avif');
+
+test('reads every input format', async () => {
+  for (const [file, format] of Object.entries(READ)) {
+    const input = fixture(file);
+    assert.equal(metadata(input).format, format, file);
+    if (!canRead(format)) {
+      await assert.rejects(resize(input, { width: 32 }), /AVIF input is not supported in the WebAssembly build/);
+      continue;
+    }
+    const out = metadata(await resize(input, { width: 32, format: 'png' }));
+    assert.equal(out.width, 32, file);
+  }
+  assert.equal(metadata(fixture('alpha.jxl')).hasAlpha, true);
+});
+
+test('writes every output format, and reads each back', async () => {
+  for (const format of WRITE) {
+    const out = await resize(jpg, { width: 48, format });
+    assert.equal(metadata(out).format, format);
+    assert.deepEqual([metadata(out).width, metadata(out).height], [48, 32], format);
+    if (canRead(format)) assert.equal(metadata(resizeSync(out, { format: 'png' })).width, 48, format);
+  }
+});
+
+test('read-only formats default to JPEG, or PNG when transparent', async () => {
+  assert.equal(metadata(await resize(fixture('small.heic'), { width: 20 })).format, 'jpeg');
+  assert.equal(metadata(await resize(fixture('alpha.jxl'), { width: 20 })).format, 'png');
+  await assert.rejects(resize(jpg, { format: 'heic' }), /can be read but not written/);
+});
+
+test('resizeMany: one result per input, in order, errors in place', async () => {
+  const out = await resizeMany([jpg, Buffer.from('nope'), png], { width: 30, format: 'webp' });
+  assert.equal(out.length, 3);
+  assert.equal(metadata(out[0]).width, 30);
+  assert.ok(out[1] instanceof Error && /unsupported input/.test(out[1].message));
+  assert.equal(metadata(out[2]).format, 'webp');
+  assert.deepEqual(await resizeMany([]), []);
 });
