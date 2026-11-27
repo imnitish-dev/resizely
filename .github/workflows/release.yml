@@ -27,7 +27,7 @@ jobs:
       - name: Tag must match package.json version
         run: test "v$(node -p "require('./package.json').version")" = "$GITHUB_REF_NAME"
       - uses: actions/download-artifact@v8
-        with: { name: img-wip-tarball }
-      - run: npm publish ./img-wip-*.tgz --provenance --access public
-      - run: gh release create "$GITHUB_REF_NAME" ./img-wip-*.tgz --generate-notes
+        with: { name: resizely-tarball }
+      - run: npm publish ./resizely-*.tgz --provenance --access public
+      - run: gh release create "$GITHUB_REF_NAME" ./resizely-*.tgz --generate-notes
         env: { GH_TOKEN: '${{ github.token }}' }

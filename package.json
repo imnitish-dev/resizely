@@ -1,15 +1,15 @@
 {
-  "name": "img-wip",
+  "name": "resizely",
   "version": "0.0.0",
   "description": "Fast image thumbnails and conversion (working name)",
   "license": "MIT",
   "type": "module",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/imnitish-dev/img-wip.git"
+    "url": "git+https://github.com/imnitish-dev/resizely.git"
   },
-  "homepage": "https://github.com/imnitish-dev/img-wip#readme",
-  "bugs": "https://github.com/imnitish-dev/img-wip/issues",
+  "homepage": "https://github.com/imnitish-dev/resizely#readme",
+  "bugs": "https://github.com/imnitish-dev/resizely/issues",
   "engines": {
     "node": ">=20.19"
   },
@@ -51,8 +51,8 @@
   "files": [
     "lib",
     "native/*.node",
-    "wasm/img_wip.js",
-    "wasm/img_wip_bg.wasm",
+    "wasm/resizely.js",
+    "wasm/resizely_bg.wasm",
     "index.d.ts",
     "index.d.cts",
     "LICENSE",
@@ -71,7 +71,7 @@
     "wasm"
   ],
   "napi": {
-    "binaryName": "img-wip",
+    "binaryName": "resizely",
     "targets": [
       "aarch64-apple-darwin",
       "x86_64-apple-darwin",
@@ -83,7 +83,7 @@
   },
   "scripts": {
     "build:native": "napi build --platform --release --features napi --output-dir native --no-js",
-    "build:wasm": "cargo build --release --target wasm32-unknown-unknown --features wasm && wasm-bindgen target/wasm32-unknown-unknown/release/img_wip.wasm --target web --out-dir wasm --out-name img_wip",
+    "build:wasm": "cargo build --release --target wasm32-unknown-unknown --features wasm && wasm-bindgen target/wasm32-unknown-unknown/release/resizely.wasm --target web --out-dir wasm --out-name resizely",
     "build": "npm run build:native && npm run build:wasm",
     "test": "node --test test/*.test.js"
   },

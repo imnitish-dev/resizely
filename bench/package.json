@@ -1,9 +1,9 @@
 {
-  "name": "img-wip-bench",
+  "name": "resizely-bench",
   "private": true,
   "type": "module",
   "dependencies": {
-    "img-wip": "file:..",
+    "resizely": "file:..",
     "sharp": "^0.35.5",
     "@napi-rs/image": "^1.16.0"
   }

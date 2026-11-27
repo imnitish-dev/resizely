@@ -17,13 +17,13 @@ if (!fs.existsSync(img('large.png'))) {
 }
 
 const tasks = ['large JPEG → 800px JPEG', 'large JPEG → 800px WebP', '4K JPEG → 1920px JPEG', 'large PNG → 800px PNG'];
-const libs = ['sharp', 'napi-rs', 'img-wip'];
+const libs = ['sharp', 'napi-rs', 'resizely'];
 const f = (n, d = 0) => n.toFixed(d);
 console.log('| Task | Library | Time (one image) | CPU time | Images/s (16 at once) | Peak memory (16 at once) |\n|---|---|---|---|---|---|');
 for (const task of tasks) {
   for (const lib of libs) {
     const r = JSON.parse(execFileSync(process.execPath, ['run.mjs', lib, task], { cwd: new URL('.', import.meta.url) }));
-    console.log(`| ${task} | ${lib === 'img-wip' ? '**img-wip**' : lib} | ${f(r.ms)} ms | ${f(r.cpuMs)} ms | ${f(r.perSec, 1)} | ${f(r.peakMB)} MB |`);
+    console.log(`| ${task} | ${lib === 'resizely' ? '**resizely**' : lib} | ${f(r.ms)} ms | ${f(r.cpuMs)} ms | ${f(r.perSec, 1)} | ${f(r.peakMB)} MB |`);
   }
 }
 console.log(`\nNode ${process.version}, ${os.cpus()[0].model}, ${os.cpus().length} cores`);

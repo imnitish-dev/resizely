@@ -271,23 +271,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "img-wip"
-version = "0.0.0"
-dependencies = [
- "fast_image_resize",
- "image-webp",
- "jpeg-decoder",
- "jpeg-encoder",
- "moxcms",
- "napi",
- "napi-build",
- "napi-derive",
- "png",
- "wasm-bindgen",
- "webp",
-]
-
-[[package]]
 name = "jobserver"
 version = "0.1.35"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -532,6 +515,23 @@ checksum = "22e18b0f0062d30d4230b2e85ff77fdfe4326feb054b9783a3460d8435c8ab91"
 dependencies = [
  "crossbeam-deque",
  "crossbeam-utils",
+]
+
+[[package]]
+name = "resizely"
+version = "0.0.0"
+dependencies = [
+ "fast_image_resize",
+ "image-webp",
+ "jpeg-decoder",
+ "jpeg-encoder",
+ "moxcms",
+ "napi",
+ "napi-build",
+ "napi-derive",
+ "png",
+ "wasm-bindgen",
+ "webp",
 ]
 
 [[package]]

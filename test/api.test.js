@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import fs from 'node:fs';
 import zlib from 'node:zlib';
-import { resize, resizeSync, metadata, backend } from 'img-wip';
+import { resize, resizeSync, metadata, backend } from 'resizely';
 
 const fixture = (f) => fs.readFileSync(new URL(`fixtures/${f}`, import.meta.url));
 const jpg = fixture('photo.jpg'); // 600x400
@@ -28,7 +28,7 @@ function rgbaPng(w, h, pixel) {
 test(`backend is ${backend}`, () => {
   assert.ok(['native', 'wasm'].includes(backend));
   // CI sets this so a missing or broken native binary fails loudly instead of silently using WASM.
-  if (process.env.IMG_WIP_EXPECT) assert.equal(backend, process.env.IMG_WIP_EXPECT);
+  if (process.env.RESIZELY_EXPECT) assert.equal(backend, process.env.RESIZELY_EXPECT);
 });
 
 test('metadata reads the header', () => {
@@ -105,7 +105,7 @@ test('accepts ArrayBuffer and Uint8Array views', async () => {
 });
 
 test('CommonJS require works too', () => {
-  const cjs = createRequire(import.meta.url)('img-wip');
+  const cjs = createRequire(import.meta.url)('resizely');
   assert.equal(cjs.metadata(jpg).width, 600);
 });
 

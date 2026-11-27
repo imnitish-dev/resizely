@@ -1,5 +1,5 @@
 // One library, one task, in its own process (so peak memory is that library's alone).
-// Usage: node run.mjs <sharp|napi-rs|img-wip> <task>
+// Usage: node run.mjs <sharp|napi-rs|resizely> <task>
 import fs from 'node:fs';
 
 const [lib, task] = process.argv.slice(2);
@@ -20,7 +20,7 @@ if (lib === 'sharp') {
   const { Transformer } = await import('@napi-rs/image');
   run = () => { const t = new Transformer(input).resize(width); return format === 'png' ? t.png() : t[format](80); };
 } else {
-  const { resize } = await import('img-wip');
+  const { resize } = await import('resizely');
   run = () => resize(input, { width, format, quality: 80 });
 }
 

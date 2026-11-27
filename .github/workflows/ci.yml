@@ -91,8 +91,8 @@ jobs:
         with:
           name: wasm
           path: |
-            wasm/img_wip.js
-            wasm/img_wip_bg.wasm
+            wasm/resizely.js
+            wasm/resizely_bg.wasm
           if-no-files-found: error
 
   test:
@@ -120,9 +120,9 @@ jobs:
         with: { path: wasm, name: wasm }
       - run: npm ci
       - run: npm test
-        env: { IMG_WIP_EXPECT: native }
+        env: { RESIZELY_EXPECT: native }
       - run: npm test
-        env: { IMG_WIP_FORCE_WASM: '1', IMG_WIP_EXPECT: wasm }
+        env: { RESIZELY_FORCE_WASM: '1', RESIZELY_EXPECT: wasm }
 
   test-musl:
     name: Test Alpine (musl)
@@ -138,7 +138,7 @@ jobs:
         with: { path: wasm, name: wasm }
       - run: npm ci
       - run: npm test
-        env: { IMG_WIP_EXPECT: native }
+        env: { RESIZELY_EXPECT: native }
 
   test-bun:
     name: Test Bun
@@ -152,7 +152,7 @@ jobs:
         with: { path: native, pattern: native-*, merge-multiple: true }
       - uses: actions/download-artifact@v8
         with: { path: wasm, name: wasm }
-      - run: bun -e "const m = await import('img-wip'); if (m.backend !== 'native') process.exit(1); console.log('bun ok', m.backend)"
+      - run: bun -e "const m = await import('resizely'); if (m.backend !== 'native') process.exit(1); console.log('bun ok', m.backend)"
 
   pack:
     name: npm pack
@@ -171,8 +171,8 @@ jobs:
         with: { tool: cargo-about }
       - name: Third-party notices for the Rust code inside the binaries
         run: cargo about generate --features napi,wasm about.hbs > THIRD-PARTY-LICENSES.md
-      - run: ls native wasm && npm pack && tar -tzf img-wip-*.tgz
+      - run: ls native wasm && npm pack && tar -tzf resizely-*.tgz
       - uses: actions/upload-artifact@v7
         with:
-          name: img-wip-tarball
-          path: img-wip-*.tgz
+          name: resizely-tarball
+          path: resizely-*.tgz
