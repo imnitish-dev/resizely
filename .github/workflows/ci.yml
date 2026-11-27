@@ -68,6 +68,8 @@ jobs:
         with: { tool: cargo-zigbuild }
       - run: npm ci
       - run: npx napi build --platform --release --features napi --output-dir native --target ${{ matrix.target }} ${{ matrix.flags }}
+        # libwebp is C99; napi-rs's cross GCC for linux-x64-gnu defaults to C89.
+        env: { CFLAGS_x86_64_unknown_linux_gnu: -std=gnu99 }
       - uses: actions/upload-artifact@v7
         with:
           name: native-${{ matrix.target }}
