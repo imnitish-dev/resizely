@@ -11,7 +11,7 @@ export interface ResizeOptions {
    */
   fit?: 'cover' | 'inside' | 'fill';
   /**
-   * Output format. Defaults to the input's format (HEIC, JPEG XL, PNM, SVG and PDF, which can only be read,
+   * Output format. Defaults to the input's format (HEIC, PNM, SVG and PDF, which can only be read, and JPEG XL
    * default to JPEG, or PNG when the image has transparency). JPEG output puts transparent areas on white.
    */
   format?: OutputFormat;
@@ -57,6 +57,26 @@ export interface ResizeOptions {
   grayscale?: boolean;
   /** Images drawn on top, in order (watermarks, badges). Any readable format; transparency is respected. */
   composite?: Overlay[];
+  /** Text drawn on top, after `composite`. */
+  text?: TextOverlay[];
+}
+
+export interface TextOverlay {
+  /** `\n` starts a new line. */
+  text: string;
+  /** Font size in pixels. Default 48. */
+  size?: number;
+  /** `#rgb`, `#rgba`, `#rrggbb` or `#rrggbbaa`. Default black. */
+  color?: string;
+  /** A TTF/OTF/TTC file. Without it, system fonts are used (WebAssembly has none). */
+  font?: Input;
+  /** Family name to pick from `font` or the system fonts. Default: the font file's own, or sans-serif. */
+  fontFamily?: string;
+  left?: number;
+  top?: number;
+  gravity?: Overlay['gravity'];
+  /** 0–1. Default 1. */
+  opacity?: number;
 }
 
 export interface Overlay {
@@ -71,7 +91,7 @@ export interface Overlay {
   opacity?: number;
 }
 
-export type OutputFormat = 'jpeg' | 'jpg' | 'png' | 'webp' | 'avif' | 'gif' | 'tiff' | 'tif' | 'bmp' | 'ico' | 'qoi';
+export type OutputFormat = 'jpeg' | 'jpg' | 'png' | 'webp' | 'avif' | 'gif' | 'tiff' | 'tif' | 'bmp' | 'ico' | 'qoi' | 'jxl';
 export type InputFormat = 'jpeg' | 'png' | 'webp' | 'avif' | 'heic' | 'gif' | 'tiff' | 'bmp' | 'ico' | 'qoi' | 'pnm' | 'jxl' | 'svg' | 'pdf';
 
 export interface Metadata {

@@ -10,7 +10,7 @@ const HELP = `Usage: resizely <files or folders...> [options]
   -w, --width <px>       target width (height follows the aspect ratio unless set)
   -h, --height <px>      target height
       --fit <mode>       cover (default) | inside | fill, when both sides are set
-  -f, --format <fmt>     jpeg | png | webp | avif | gif | tiff | bmp | ico | qoi (default: keep)
+  -f, --format <fmt>     jpeg | png | webp | avif | gif | tiff | bmp | ico | qoi | jxl (default: keep)
   -q, --quality <1-100>  JPEG/WebP/AVIF quality (default 80)
   -s, --max-size <size>  largest output, e.g. 200k or 1.5m (lowers JPEG/WebP/AVIF quality to fit)
   -o, --out <dir>        output folder (default: ./resized)

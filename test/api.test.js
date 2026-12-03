@@ -260,6 +260,39 @@ test('PDF input: any page, rendered on white at the requested size', async () =>
   await assert.rejects(resize(doc, { page: 5 }), /page 5 doesn't exist: the PDF has 2/);
 });
 
+test('JPEG XL output is lossless', async () => {
+  const out = await resize(jpg, { width: 120, format: 'jxl' });
+  assert.deepEqual(metadata(out), { format: 'jxl', width: 120, height: 80, hasAlpha: false, orientation: 1 });
+  const direct = bmpPixels(await resize(jpg, { width: 120, format: 'bmp' }));
+  const viaJxl = bmpPixels(await resize(out, { format: 'bmp' }));
+  for (const [x, y] of [[0, 0], [60, 40], [119, 79]]) assert.deepEqual(viaJxl.px(x, y), direct.px(x, y));
+  const alpha = await resize(rgbaPng(4, 4, () => [10, 20, 30, 40]), { format: 'jxl' });
+  assert.equal(metadata(alpha).hasAlpha, true);
+});
+
+test('text: drawn with a given font file or system fonts; clear errors otherwise', async () => {
+  const base = solid(200, 60, [255, 255, 255, 255]);
+  const ink = async (t) => {
+    const b = bmpPixels(await resize(base, { format: 'bmp', text: [t] }));
+    let n = 0;
+    for (let y = 0; y < b.h; y++) for (let x = 0; x < b.w; x++) if (b.px(x, y)[1] < 128) n++;
+    return { n, corner: b.px(0, 0) };
+  };
+  const fontFile = ['/System/Library/Fonts/Supplemental/Arial.ttf', '/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf', 'C:\\Windows\\Fonts\\arial.ttf'].find((f) => fs.existsSync(f));
+  if (fontFile) {
+    const { n, corner } = await ink({ text: 'Hi', size: 40, color: '#f00', font: fs.readFileSync(fontFile) });
+    assert.ok(n > 50, `${n} red pixels`);
+    assert.deepEqual(corner, [255, 255, 255, 255]);
+  }
+  try {
+    assert.ok((await ink({ text: 'Hi', size: 40, gravity: 'northwest' })).n > 50);
+  } catch (e) {
+    assert.match(e.message, /no font found to draw the text/); // no system fonts here (WASM, bare containers)
+  }
+  await assert.rejects(resize(base, { text: [{ text: 'x', font: Buffer.from('not a font') }] }), /must be a TTF, OTF or TTC/);
+  await assert.rejects(resize(base, { text: [{ text: 'x', size: 0 }] }), /text size must be a positive number/);
+});
+
 test('accepts ArrayBuffer and Uint8Array views', async () => {
   const view = new Uint8Array(jpg.buffer, jpg.byteOffset, jpg.byteLength);
   const ab = view.slice().buffer;

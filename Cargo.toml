@@ -38,6 +38,7 @@ libwebp-sys = "0.9" # for scaled decoding (shrink-on-load), which the webp crate
 # SVG and PDF input: pure Rust, so the WASM build reads them too. No file access from SVGs (see vector.rs).
 resvg = { version = "0.50", default-features = false, features = ["text", "system-fonts", "raster-images"] }
 hayro = { version = "0.9", default-features = false, features = ["embed-fonts"] }
+zune-jpegxl = "0.5"
 
 # Native: multithreaded JPEG decoding.
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]

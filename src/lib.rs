@@ -102,10 +102,11 @@ impl Format {
             "bmp" => Format::Bmp,
             "ico" => Format::Ico,
             "qoi" => Format::Qoi,
-            "heic" | "heif" | "jxl" | "pnm" | "svg" | "pdf" => {
-                return Err(format!("\"{s}\" can be read but not written: use jpeg, png, webp, avif, gif, tiff, bmp, ico or qoi"))
+            "jxl" => Format::Jxl,
+            "heic" | "heif" | "pnm" | "svg" | "pdf" => {
+                return Err(format!("\"{s}\" can be read but not written: use jpeg, png, webp, avif, gif, tiff, bmp, ico, qoi or jxl"))
             }
-            _ => return Err(format!("unknown format \"{s}\": use jpeg, png, webp, avif, gif, tiff, bmp, ico or qoi")),
+            _ => return Err(format!("unknown format \"{s}\": use jpeg, png, webp, avif, gif, tiff, bmp, ico, qoi or jxl")),
         })
     }
     pub fn name(self) -> &'static str {
@@ -1249,7 +1250,23 @@ fn encode(p: &Pixels, format: Format, quality: u8, exif: Option<&[u8]>) -> Resul
                 .encode(&p.data, p.w, p.h, color_type(p))
                 .map_err(|e| e.to_string())?;
         }
-        Format::Heic | Format::Jxl | Format::Pnm | Format::Svg | Format::Pdf => {
+        Format::Jxl => {
+            // Lossless (the only permissively licensed Rust JPEG XL encoder): `quality` is ignored.
+            use zune_core::{bit_depth::BitDepth, colorspace::ColorSpace, options::EncoderOptions};
+            let cs = if p.channels == 4 {
+                ColorSpace::RGBA
+            } else {
+                ColorSpace::RGB
+            };
+            let mut opt = EncoderOptions::new(p.w as usize, p.h as usize, cs, BitDepth::Eight);
+            if cfg!(target_arch = "wasm32") {
+                opt = opt.set_num_threads(1); // no threads in WASM
+            }
+            zune_jpegxl::JxlSimpleEncoder::new(&p.data, opt)
+                .encode(&mut out)
+                .map_err(|e| format!("JPEG XL encode failed: {e:?}"))?;
+        }
+        Format::Heic | Format::Pnm | Format::Svg | Format::Pdf => {
             return Err(format!("{} output is not supported", format.name()))
         }
         f => {

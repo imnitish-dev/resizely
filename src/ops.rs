@@ -27,6 +27,8 @@ pub struct Edits {
     pub hue: Option<f32>,
     pub grayscale: bool,
     pub composite: Vec<Overlay>,
+    /// Drawn after `composite`.
+    pub text: Vec<Text>,
 }
 
 /// `#rgb`, `#rgba`, `#rrggbb` or `#rrggbbaa`.
@@ -58,6 +60,32 @@ impl TryFrom<String> for Color {
 pub struct Overlay {
     /// Byte range of the overlay image inside `Options::extra` (lib/api.js packs them).
     pub input: [usize; 2],
+    #[serde(flatten)]
+    pub at: Place,
+}
+
+#[derive(Clone, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Text {
+    pub text: String,
+    /// Font size in pixels.
+    #[serde(default = "text_size")]
+    pub size: f32,
+    pub color: Option<Color>,
+    pub font_family: Option<String>,
+    /// Byte range of a TTF/OTF file inside `Options::extra`.
+    pub font: Option<[usize; 2]>,
+    #[serde(flatten)]
+    pub at: Place,
+}
+fn text_size() -> f32 {
+    48.0
+}
+
+/// Where an overlay or text goes, and how opaque it is.
+#[derive(Clone, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Place {
     pub left: Option<i64>,
     pub top: Option<i64>,
     #[serde(default)]
@@ -150,11 +178,18 @@ pub fn apply(mut p: Pixels, e: &Edits, extra: &[u8]) -> Result<Pixels> {
         p = with_image(p, |i| i.unsharpen(s, 0));
     }
     colour(&mut p, e);
+    let bytes = |r: [usize; 2]| extra.get(r[0]..r[1]).ok_or("overlay bytes are missing");
     for o in &e.composite {
-        let bytes = extra
-            .get(o.input[0]..o.input[1])
-            .ok_or("composite input is missing")?;
-        composite(&mut p, &super::load(bytes)?, o);
+        composite(&mut p, &super::load(bytes(o.input)?)?, &o.at);
+    }
+    for t in &e.text {
+        if !(t.size.is_finite() && t.size > 0.0) {
+            return Err("text size must be a positive number".into());
+        }
+        let font = t.font.map(bytes).transpose()?;
+        let color = t.color.map_or([0, 0, 0, 255], |c| c.0);
+        let img = super::vector::text(&t.text, t.size, color, t.font_family.as_deref(), font)?;
+        composite(&mut p, &img, &t.at);
     }
     Ok(p)
 }
@@ -291,7 +326,7 @@ fn rotate(p: Pixels, deg: f32, bg: [u8; 4]) -> Pixels {
 }
 
 /// Alpha-blend `ov` onto `p` ("over"), clipped to the canvas.
-fn composite(p: &mut Pixels, ov: &Pixels, o: &Overlay) {
+fn composite(p: &mut Pixels, ov: &Pixels, o: &Place) {
     let (bw, bh, ow, oh) = (p.w as i64, p.h as i64, ov.w as i64, ov.h as i64);
     let left = o
         .left
