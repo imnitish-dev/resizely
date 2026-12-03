@@ -12,6 +12,7 @@ const HELP = `Usage: resizely <files or folders...> [options]
       --fit <mode>       cover (default) | inside | fill, when both sides are set
   -f, --format <fmt>     jpeg | png | webp | avif | gif | tiff | bmp | ico | qoi (default: keep)
   -q, --quality <1-100>  JPEG/WebP/AVIF quality (default 80)
+  -s, --max-size <size>  largest output, e.g. 200k or 1.5m (lowers JPEG/WebP/AVIF quality to fit)
   -o, --out <dir>        output folder (default: ./resized)
 
 Folders are read one level deep. Inputs are never overwritten.`;
@@ -20,13 +21,15 @@ const { values: o, positionals } = parseArgs({
   allowPositionals: true,
   options: {
     width: { type: 'string', short: 'w' }, height: { type: 'string', short: 'h' }, fit: { type: 'string' },
-    format: { type: 'string', short: 'f' }, quality: { type: 'string', short: 'q' },
+    format: { type: 'string', short: 'f' }, quality: { type: 'string', short: 'q' }, 'max-size': { type: 'string', short: 's' },
     out: { type: 'string', short: 'o', default: 'resized' }, help: { type: 'boolean' },
   },
 });
 if (o.help || positionals.length === 0) { console.log(HELP); process.exit(o.help ? 0 : 1); }
 const num = (v) => (v === undefined ? undefined : Number(v));
-const options = { width: num(o.width), height: num(o.height), fit: o.fit, format: o.format, quality: num(o.quality) };
+// 200k, 1.5m or plain bytes
+const bytes = (v) => (v === undefined ? undefined : Math.round(parseFloat(v) * ({ k: 1e3, m: 1e6 }[v.slice(-1).toLowerCase()] ?? 1)));
+const options = { width: num(o.width), height: num(o.height), fit: o.fit, format: o.format, quality: num(o.quality), maxSize: bytes(o['max-size']) };
 
 const files = [];
 for (const p of positionals) {

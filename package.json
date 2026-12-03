@@ -93,7 +93,8 @@
     "build:native": "napi build --platform --release --features napi --output-dir native --no-js",
     "build:wasm": "sh scripts/build-wasm.sh",
     "build": "npm run build:native && npm run build:wasm",
-    "test": "node --test test/*.test.js"
+    "test": "node --test test/*.test.js",
+    "test:all": "npm run build && npm test && RESIZELY_FORCE_WASM=1 RESIZELY_EXPECT=wasm npm test && cargo test --release && cargo deny check && cargo build --release --features napi --target x86_64-apple-darwin"
   },
   "devDependencies": {
     "@napi-rs/cli": "^3.11.1"

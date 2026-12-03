@@ -156,6 +156,8 @@ pub struct Options {
     pub format: Option<Format>,
     /// 1–100, for JPEG, WebP and AVIF.
     pub quality: u8,
+    /// Largest output in bytes. JPEG, WebP and AVIF pick the highest quality (up to `quality`) that fits.
+    pub max_size: Option<u32>,
 }
 
 /// Decoded pixels: 3 (RGB) or 4 (RGBA) channels, 8 bits each.
@@ -1087,7 +1089,28 @@ pub fn transform(input: &[u8], o: &Options) -> Result<Vec<u8>> {
     let (w, h) = target_size(sw, sh, o)?;
     let mut px = orient(resize(px, w, h, o.fit)?, info.orientation);
     to_srgb(&mut px);
-    encode(&px, out_format, o.quality)
+    let out = encode(&px, out_format, o.quality)?;
+    let Some(max) = o.max_size.map(|m| m as usize) else { return Ok(out) };
+    if out.len() <= max {
+        return Ok(out);
+    }
+    let too_big = || format!("can't fit {}x{} {} in {max} bytes; use a smaller width/height", px.w, px.h, out_format.name());
+    if !matches!(out_format, Format::Jpeg | Format::Webp | Format::Avif) {
+        return Err(too_big());
+    }
+    // Size grows with quality, so binary-search the highest quality that fits.
+    let (mut lo, mut hi, mut best) = (1, o.quality - 1, None);
+    while lo <= hi {
+        let q = lo + (hi - lo) / 2;
+        let b = encode(&px, out_format, q)?;
+        if b.len() <= max {
+            best = Some(b);
+            lo = q + 1;
+        } else {
+            hi = q - 1;
+        }
+    }
+    best.ok_or_else(too_big)
 }
 
 /// Many images with the same options, spread over every core. One result per input, in order.
@@ -1125,6 +1148,7 @@ fn options(
     fit: Option<String>,
     format: Option<String>,
     quality: Option<u32>,
+    max_size: Option<u32>,
 ) -> Result<Options> {
     Ok(Options {
         width,
@@ -1136,6 +1160,7 @@ fn options(
             .unwrap_or(Fit::Cover),
         format: format.as_deref().map(Format::parse).transpose()?,
         quality: quality.unwrap_or(80).min(255) as u8,
+        max_size,
     })
 }
 
@@ -1166,8 +1191,9 @@ mod node {
         fit: Option<String>,
         format: Option<String>,
         quality: Option<u32>,
+        max_size: Option<u32>,
     ) -> napi::Result<AsyncTask<Transform>> {
-        let o = super::options(width, height, fit, format, quality).map_err(Error::from_reason)?;
+        let o = super::options(width, height, fit, format, quality, max_size).map_err(Error::from_reason)?;
         Ok(AsyncTask::new(Transform(input, o)))
     }
 
@@ -1198,8 +1224,9 @@ mod node {
         fit: Option<String>,
         format: Option<String>,
         quality: Option<u32>,
+        max_size: Option<u32>,
     ) -> napi::Result<AsyncTask<TransformMany>> {
-        let o = super::options(width, height, fit, format, quality).map_err(Error::from_reason)?;
+        let o = super::options(width, height, fit, format, quality, max_size).map_err(Error::from_reason)?;
         Ok(AsyncTask::new(TransformMany(inputs, o)))
     }
 
@@ -1211,8 +1238,9 @@ mod node {
         fit: Option<String>,
         format: Option<String>,
         quality: Option<u32>,
+        max_size: Option<u32>,
     ) -> napi::Result<Buffer> {
-        let o = super::options(width, height, fit, format, quality).map_err(Error::from_reason)?;
+        let o = super::options(width, height, fit, format, quality, max_size).map_err(Error::from_reason)?;
         Ok(super::transform(input, &o)
             .map_err(Error::from_reason)?
             .into())
@@ -1250,8 +1278,9 @@ mod web {
         fit: Option<String>,
         format: Option<String>,
         quality: Option<u32>,
+        max_size: Option<u32>,
     ) -> Result<super::Options, JsError> {
-        super::options(width, height, fit, format, quality).map_err(|e| JsError::new(&e))
+        super::options(width, height, fit, format, quality, max_size).map_err(|e| JsError::new(&e))
     }
 
     /// No threads in WASM: the async API (lib/api.js) wraps this synchronous call.
@@ -1263,8 +1292,9 @@ mod web {
         fit: Option<String>,
         format: Option<String>,
         quality: Option<u32>,
+        max_size: Option<u32>,
     ) -> Result<Vec<u8>, JsError> {
-        super::transform(input, &opts(width, height, fit, format, quality)?)
+        super::transform(input, &opts(width, height, fit, format, quality, max_size)?)
             .map_err(|e| JsError::new(&e))
     }
 
@@ -1317,6 +1347,7 @@ mod tests {
             fit,
             format,
             quality: 80,
+            max_size: None,
         }
     }
 
@@ -1382,6 +1413,7 @@ mod tests {
             &png(10, 10, false),
             &Options {
                 quality: 0,
+                max_size: None,
                 ..opts(None, None, Fit::Cover, None)
             }
         )

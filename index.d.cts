@@ -17,6 +17,11 @@ export interface ResizeOptions {
   format?: OutputFormat;
   /** 1–100 for JPEG, WebP and AVIF. Default 80. */
   quality?: number;
+  /**
+   * Largest output in bytes, e.g. `200_000`. JPEG, WebP and AVIF use the highest quality (up to `quality`)
+   * that fits; rejects if even quality 1 is too big, or if another format is over the limit.
+   */
+  maxSize?: number;
 }
 
 export type OutputFormat = 'jpeg' | 'jpg' | 'png' | 'webp' | 'avif' | 'gif' | 'tiff' | 'tif' | 'bmp' | 'ico' | 'qoi';

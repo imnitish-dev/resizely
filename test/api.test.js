@@ -88,6 +88,19 @@ test('quality changes JPEG size', async () => {
   assert.ok(lo.length < hi.length, `${lo.length} < ${hi.length}`);
 });
 
+test('maxSize: highest quality that fits, clear error when nothing fits', async () => {
+  for (const format of ['jpeg', 'webp']) {
+    const full = await resize(jpg, { format, quality: 90 });
+    const limit = Math.floor(full.length * 0.6);
+    const fit = await resize(jpg, { format, quality: 90, maxSize: limit });
+    assert.ok(fit.length <= limit, `${format}: ${fit.length} > ${limit}`);
+    assert.ok(fit.length > limit * 0.7, `${format}: ${fit.length} is far under ${limit}`);
+    assert.equal((await resize(jpg, { format, quality: 90, maxSize: full.length })).length, full.length);
+  }
+  await assert.rejects(resize(jpg, { format: 'jpeg', maxSize: 100 }), /can.t fit 600x400 jpeg in 100 bytes/);
+  await assert.rejects(resize(jpg, { format: 'png', maxSize: 100 }), /can.t fit/);
+});
+
 test('clear errors for bad input and options', async () => {
   await assert.rejects(resize(Buffer.from('not an image'), { width: 10 }), /unsupported input/);
   await assert.rejects(resize(jpg.subarray(0, 300), { width: 10 }), /invalid JPEG/);
