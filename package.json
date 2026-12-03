@@ -1,6 +1,6 @@
 {
   "name": "resizely",
-  "version": "0.0.0",
+  "version": "0.1.0",
   "description": "Resize and convert images (JPEG, PNG, WebP, AVIF, HEIC, GIF, TIFF, JPEG XL…) as fast as sharp or faster, with far less memory. Node, Bun, Deno, browsers and edge.",
   "license": "MIT",
   "type": "module",
