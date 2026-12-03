@@ -9,8 +9,8 @@ publish = false
 crate-type = ["cdylib", "rlib"]
 
 [features]
-napi = ["dep:napi", "dep:napi-derive"]
-wasm = ["dep:wasm-bindgen"]
+napi = ["dep:napi", "dep:napi-derive", "dep:serde_json"]
+wasm = ["dep:wasm-bindgen", "dep:serde_json"]
 
 [dependencies]
 fast_image_resize = "6"
@@ -18,6 +18,8 @@ jpeg-encoder = "0.7"
 zune-jpeg = "0.5" # full-size JPEG decoding (SIMD, libjpeg-turbo speed); jpeg-decoder is kept for scaled decoding
 zune-core = "0.5"
 png = "0.18"
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", optional = true } # options arrive from JS as one JSON string, same for the native and WASM bindings
 moxcms = "0.9"
 napi = { version = "3", default-features = false, features = ["napi4"], optional = true }
 napi-derive = { version = "3", optional = true }

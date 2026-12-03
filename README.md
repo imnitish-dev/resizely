@@ -27,6 +27,7 @@ await resize(photo, { width: 1200, height: 1200, fit: 'inside' }); // fit within
 await resize(heic, { format: 'jpeg', quality: 85 });               // convert only (iPhone photo → JPEG)
 await resize(photo, { width: 800, format: 'avif' });               // AVIF: about half the size of JPEG
 await resize(photo, { format: 'jpeg', maxSize: 200_000 });         // under 200 KB, best quality that fits
+await resize(photo, { width: 1200, composite: [{ input: logo, gravity: 'southeast' }] }); // watermark
 
 const thumbs = await resizeMany(photos, { width: 400, format: 'webp' }); // every core, one call
 
@@ -80,6 +81,19 @@ Native builds do the work off the main thread. `resizeSync(input, options?)` doe
 | `format` | input's format | `'jpeg'`, `'png'`, `'webp'`, `'avif'`, `'gif'`, `'tiff'`, `'bmp'`, `'ico'` or `'qoi'`. |
 | `quality` | `80` | 1–100, for JPEG, WebP and AVIF. |
 | `maxSize` | none | Largest output in bytes. JPEG, WebP and AVIF use the highest quality (up to `quality`) that fits, found by binary search (up to 7 encodes). Rejects if even quality 1 is too big; other formats reject when over. |
+
+#### Edits
+
+Applied after resizing, in this order. Colour edits use the same maths as the CSS filters of the same name.
+
+| Option | | Example |
+|---|---|---|
+| `rotate` | Degrees clockwise. 90/180/270 turn before `width`/`height` apply, as in sharp. Other angles grow the canvas to fit, filled with `background` (default black). | `{ rotate: 90 }`, `{ rotate: 15, background: '#fff' }` |
+| `flip`, `flop` | Mirror top-to-bottom / left-to-right. | `{ flop: true }` |
+| `blur`, `sharpen` | Radius (sigma). | `{ blur: 2 }`, `{ sharpen: 1 }` |
+| `brightness`, `saturation`, `contrast` | Multipliers, 1 = unchanged. | `{ brightness: 1.2, saturation: 0.8 }` |
+| `hue`, `grayscale` | Degrees around the colour wheel; black and white. | `{ hue: 90 }`, `{ grayscale: true }` |
+| `composite` | Images drawn on top, in order: `{ input, gravity?, left?, top?, opacity? }`. Any readable format; transparency is respected. | `{ composite: [{ input: logo, gravity: 'southeast', opacity: 0.7 }] }` |
 
 Output has no metadata (EXIF, GPS location and so on are dropped), is upright, and is in sRGB. JPEG output puts transparent areas on white.
 
@@ -175,14 +189,6 @@ Each probe is a full encode, so WebP and AVIF at full resolution take a few seco
 
 Output matches sharp closely. `cover` crops are centred exactly, so they can sit up to one pixel from sharp's, which rounds the crop position. GIF output uses its own palette, which accounts for the lower dB there.
 
-## When to use sharp instead
-
-resizely does the most common job (thumbnails and format conversion between all the common formats) very well, and nothing else yet. Use sharp for:
-
-- **Other operations**: rotating by any angle, blur, sharpen, compositing, text, colour adjustments.
-- **Animated images** (resizely reads the first frame of a GIF), **SVG** and **PDF** input.
-- **HEIC or JPEG XL output**, or **keeping metadata** in the output.
-
 ## Security and maintenance
 
 **Vulnerability scanning** runs on every push and every Monday:
@@ -213,7 +219,7 @@ When a JavaScript or TypeScript task needs to resize images, make thumbnails, or
 - Batches: `await resizeMany(inputs, options)`
 - Folders, from a shell: `npx resizely <dir> -w 800 -f webp`
 
-It needs no setup, works in Node, Bun, Deno, browsers and edge runtimes, and outputs upright sRGB images. Use sharp only for the cases listed under "When to use sharp instead".
+It needs no setup, works in Node, Bun, Deno, browsers and edge runtimes, and outputs upright sRGB images.
 
 ## Credits
 

@@ -4,6 +4,7 @@
 //! produces a 1/2, 1/4 or 1/8 size image directly, so most pixels are never made) and SIMD
 //! resizing; memory stays low because the full-size image usually never exists.
 
+mod ops;
 #[cfg(any(target_arch = "wasm32", test))]
 mod wasm_libc;
 
@@ -14,7 +15,8 @@ pub type Result<T> = std::result::Result<T, String>;
 /// Same default as sharp's `limitInputPixels`: refuse decompression bombs before allocating.
 pub const MAX_PIXELS: u64 = 0x3FFF * 0x3FFF;
 
-#[derive(Clone, Copy, PartialEq, Debug)]
+#[derive(Clone, Copy, PartialEq, Debug, serde::Deserialize)]
+#[serde(try_from = "String")]
 pub enum Format {
     Jpeg,
     Png,
@@ -124,9 +126,11 @@ impl Format {
 }
 
 /// How the image fits the requested box (same meaning as sharp's `fit`).
-#[derive(Clone, Copy, PartialEq, Debug)]
+#[derive(Clone, Copy, PartialEq, Debug, Default, serde::Deserialize)]
+#[serde(try_from = "String")]
 pub enum Fit {
     /// Fill the box, cropping the overflow from the centre (sharp's default).
+    #[default]
     Cover,
     /// Fit inside the box, keeping the aspect ratio; may be smaller on one side.
     Inside,
@@ -147,7 +151,22 @@ impl Fit {
     }
 }
 
-#[derive(Clone, Copy)]
+impl TryFrom<String> for Format {
+    type Error = String;
+    fn try_from(s: String) -> Result<Format> {
+        Format::parse(&s)
+    }
+}
+impl TryFrom<String> for Fit {
+    type Error = String;
+    fn try_from(s: String) -> Result<Fit> {
+        Fit::parse(&s)
+    }
+}
+
+/// Every option, as sent from JS (camelCase JSON). Unknown keys are ignored.
+#[derive(Clone, serde::Deserialize)]
+#[serde(rename_all = "camelCase", default)]
 pub struct Options {
     pub width: Option<u32>,
     pub height: Option<u32>,
@@ -158,6 +177,26 @@ pub struct Options {
     pub quality: u8,
     /// Largest output in bytes. JPEG, WebP and AVIF pick the highest quality (up to `quality`) that fits.
     pub max_size: Option<u32>,
+    #[serde(flatten)]
+    pub edits: ops::Edits,
+    /// Bytes that edits refer to by range (overlay images), sent next to the JSON.
+    #[serde(skip)]
+    pub extra: Vec<u8>,
+}
+
+impl Default for Options {
+    fn default() -> Options {
+        Options {
+            width: None,
+            height: None,
+            fit: Fit::Cover,
+            format: None,
+            quality: 80,
+            max_size: None,
+            edits: Default::default(),
+            extra: Vec::new(),
+        }
+    }
 }
 
 /// Decoded pixels: 3 (RGB) or 4 (RGBA) channels, 8 bits each.
@@ -1048,6 +1087,14 @@ fn encode(p: &Pixels, format: Format, quality: u8) -> Result<Vec<u8>> {
     Ok(out)
 }
 
+/// Full-size, upright sRGB pixels (overlay images).
+fn load(input: &[u8]) -> Result<Pixels> {
+    let info = metadata(input)?;
+    let mut p = orient(decode(input, |w, h| Ok((w, h)))?, info.orientation);
+    to_srgb(&mut p);
+    Ok(p)
+}
+
 /// Decode, resize and encode in one pass.
 pub fn transform(input: &[u8], o: &Options) -> Result<Vec<u8>> {
     if !(1..=100).contains(&o.quality) {
@@ -1063,21 +1110,24 @@ pub fn transform(input: &[u8], o: &Options) -> Result<Vec<u8>> {
     };
     // Sizes are for the image as displayed; the pixels are stored rotated when orientation >= 5,
     // so swap the requested box into the stored frame and rotate the (small) result at the end.
-    let swap = info.orientation >= 5;
+    // A quarter-turn `rotate` is the same trick: the box applies to the turned image.
+    let turned = o.edits.quarter_turns().is_some_and(|q| q % 2 == 1);
+    let swap = (info.orientation >= 5) != turned;
     let stored = Options {
         width: if swap { o.height } else { o.width },
         height: if swap { o.width } else { o.height },
-        ..*o
+        fit: o.fit,
+        ..Default::default()
     };
-    let o = &stored;
-    let (sw, sh) = if swap {
+    let b = &stored;
+    let (sw, sh) = if info.orientation >= 5 {
         (info.height, info.width)
     } else {
         (info.width, info.height)
     };
     // The decoder may shrink while loading, but never below what the final crop/resize needs.
     let need = |sw: u32, sh: u32| -> Result<(u32, u32)> {
-        let (w, h) = target_size(sw, sh, o)?;
+        let (w, h) = target_size(sw, sh, b)?;
         let s = match o.fit {
             Fit::Inside => (w as f64 / sw as f64).min(h as f64 / sh as f64),
             _ => (w as f64 / sw as f64).max(h as f64 / sh as f64),
@@ -1086,15 +1136,25 @@ pub fn transform(input: &[u8], o: &Options) -> Result<Vec<u8>> {
     };
     let px = decode(input, need)?;
     // Sizes come from the original dimensions, so shrink-on-load can't change the result.
-    let (w, h) = target_size(sw, sh, o)?;
+    let (w, h) = target_size(sw, sh, b)?;
     let mut px = orient(resize(px, w, h, o.fit)?, info.orientation);
     to_srgb(&mut px);
+    let px = ops::apply(px, &o.edits, &o.extra)?;
     let out = encode(&px, out_format, o.quality)?;
-    let Some(max) = o.max_size.map(|m| m as usize) else { return Ok(out) };
+    let Some(max) = o.max_size.map(|m| m as usize) else {
+        return Ok(out);
+    };
     if out.len() <= max {
         return Ok(out);
     }
-    let too_big = || format!("can't fit {}x{} {} in {max} bytes; use a smaller width/height", px.w, px.h, out_format.name());
+    let too_big = || {
+        format!(
+            "can't fit {}x{} {} in {max} bytes; use a smaller width/height",
+            px.w,
+            px.h,
+            out_format.name()
+        )
+    };
     if !matches!(out_format, Format::Jpeg | Format::Webp | Format::Avif) {
         return Err(too_big());
     }
@@ -1142,26 +1202,13 @@ pub fn transform_many<I: AsRef<[u8]> + Sync>(inputs: &[I], o: &Options) -> Vec<R
 // Both bindings expose the same raw API; lib/api.js turns it into the public one.
 
 #[cfg(any(feature = "napi", feature = "wasm"))]
-fn options(
-    width: Option<u32>,
-    height: Option<u32>,
-    fit: Option<String>,
-    format: Option<String>,
-    quality: Option<u32>,
-    max_size: Option<u32>,
-) -> Result<Options> {
-    Ok(Options {
-        width,
-        height,
-        fit: fit
-            .as_deref()
-            .map(Fit::parse)
-            .transpose()?
-            .unwrap_or(Fit::Cover),
-        format: format.as_deref().map(Format::parse).transpose()?,
-        quality: quality.unwrap_or(80).min(255) as u8,
-        max_size,
-    })
+fn options(json: &str, extra: &[u8]) -> Result<Options> {
+    let mut o: Options = serde_json::from_str(json).map_err(|e| {
+        let m = e.to_string();
+        m.split(" at line ").next().unwrap_or(&m).to_string()
+    })?;
+    o.extra = extra.to_vec();
+    Ok(o)
 }
 
 #[cfg(feature = "napi")]
@@ -1186,14 +1233,10 @@ mod node {
     #[napi(ts_return_type = "Promise<Buffer>")]
     pub fn transform(
         input: Uint8Array,
-        width: Option<u32>,
-        height: Option<u32>,
-        fit: Option<String>,
-        format: Option<String>,
-        quality: Option<u32>,
-        max_size: Option<u32>,
+        options: String,
+        extra: &[u8],
     ) -> napi::Result<AsyncTask<Transform>> {
-        let o = super::options(width, height, fit, format, quality, max_size).map_err(Error::from_reason)?;
+        let o = super::options(&options, extra).map_err(Error::from_reason)?;
         Ok(AsyncTask::new(Transform(input, o)))
     }
 
@@ -1219,28 +1262,16 @@ mod node {
     #[napi(ts_return_type = "Promise<Array<Buffer | string>>")]
     pub fn transform_many(
         inputs: Vec<Uint8Array>,
-        width: Option<u32>,
-        height: Option<u32>,
-        fit: Option<String>,
-        format: Option<String>,
-        quality: Option<u32>,
-        max_size: Option<u32>,
+        options: String,
+        extra: &[u8],
     ) -> napi::Result<AsyncTask<TransformMany>> {
-        let o = super::options(width, height, fit, format, quality, max_size).map_err(Error::from_reason)?;
+        let o = super::options(&options, extra).map_err(Error::from_reason)?;
         Ok(AsyncTask::new(TransformMany(inputs, o)))
     }
 
     #[napi]
-    pub fn transform_sync(
-        input: &[u8],
-        width: Option<u32>,
-        height: Option<u32>,
-        fit: Option<String>,
-        format: Option<String>,
-        quality: Option<u32>,
-        max_size: Option<u32>,
-    ) -> napi::Result<Buffer> {
-        let o = super::options(width, height, fit, format, quality, max_size).map_err(Error::from_reason)?;
+    pub fn transform_sync(input: &[u8], options: String, extra: &[u8]) -> napi::Result<Buffer> {
+        let o = super::options(&options, extra).map_err(Error::from_reason)?;
         Ok(super::transform(input, &o)
             .map_err(Error::from_reason)?
             .into())
@@ -1272,30 +1303,14 @@ mod node {
 mod web {
     use wasm_bindgen::prelude::*;
 
-    fn opts(
-        width: Option<u32>,
-        height: Option<u32>,
-        fit: Option<String>,
-        format: Option<String>,
-        quality: Option<u32>,
-        max_size: Option<u32>,
-    ) -> Result<super::Options, JsError> {
-        super::options(width, height, fit, format, quality, max_size).map_err(|e| JsError::new(&e))
+    fn opts(options: &str, extra: &[u8]) -> Result<super::Options, JsError> {
+        super::options(options, extra).map_err(|e| JsError::new(&e))
     }
 
     /// No threads in WASM: the async API (lib/api.js) wraps this synchronous call.
     #[wasm_bindgen(js_name = transformSync)]
-    pub fn transform_sync(
-        input: &[u8],
-        width: Option<u32>,
-        height: Option<u32>,
-        fit: Option<String>,
-        format: Option<String>,
-        quality: Option<u32>,
-        max_size: Option<u32>,
-    ) -> Result<Vec<u8>, JsError> {
-        super::transform(input, &opts(width, height, fit, format, quality, max_size)?)
-            .map_err(|e| JsError::new(&e))
+    pub fn transform_sync(input: &[u8], options: String, extra: &[u8]) -> Result<Vec<u8>, JsError> {
+        super::transform(input, &opts(&options, extra)?).map_err(|e| JsError::new(&e))
     }
 
     #[wasm_bindgen(getter_with_clone)]
@@ -1346,8 +1361,7 @@ mod tests {
             height,
             fit,
             format,
-            quality: 80,
-            max_size: None,
+            ..Default::default()
         }
     }
 
@@ -1413,7 +1427,6 @@ mod tests {
             &png(10, 10, false),
             &Options {
                 quality: 0,
-                max_size: None,
                 ..opts(None, None, Fit::Cover, None)
             }
         )

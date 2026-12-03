@@ -22,6 +22,47 @@ export interface ResizeOptions {
    * that fits; rejects if even quality 1 is too big, or if another format is over the limit.
    */
   maxSize?: number;
+
+  // Edits, applied in this order after resizing. Colour edits work like the CSS filters of the same names.
+
+  /**
+   * Degrees clockwise. Multiples of 90 turn the image before `width`/`height` apply (same as sharp).
+   * Other angles turn the resized image and grow the canvas to fit, filled with `background`.
+   */
+  rotate?: number;
+  /** Fill for `rotate` at other angles: `#rgb`, `#rgba`, `#rrggbb` or `#rrggbbaa`. Default black. */
+  background?: string;
+  /** Mirror top-to-bottom. */
+  flip?: boolean;
+  /** Mirror left-to-right. */
+  flop?: boolean;
+  /** Gaussian blur radius (sigma), e.g. `2`. */
+  blur?: number;
+  /** Unsharp-mask radius (sigma), e.g. `1`. */
+  sharpen?: number;
+  /** Multiplier, 1 = unchanged. */
+  brightness?: number;
+  /** Multiplier, 1 = unchanged, 0 = gray. */
+  saturation?: number;
+  /** Multiplier, 1 = unchanged, 0 = flat gray. */
+  contrast?: number;
+  /** Degrees around the colour wheel. */
+  hue?: number;
+  grayscale?: boolean;
+  /** Images drawn on top, in order (watermarks, badges). Any readable format; transparency is respected. */
+  composite?: Overlay[];
+}
+
+export interface Overlay {
+  input: Input;
+  /** Pixels from the left edge (overrides `gravity` sideways). Can be negative. */
+  left?: number;
+  /** Pixels from the top edge (overrides `gravity` up and down). */
+  top?: number;
+  /** Where to place it when `left`/`top` aren't given. Default `'center'`. */
+  gravity?: 'center' | 'north' | 'northeast' | 'east' | 'southeast' | 'south' | 'southwest' | 'west' | 'northwest';
+  /** 0–1. Default 1. */
+  opacity?: number;
 }
 
 export type OutputFormat = 'jpeg' | 'jpg' | 'png' | 'webp' | 'avif' | 'gif' | 'tiff' | 'tif' | 'bmp' | 'ico' | 'qoi';

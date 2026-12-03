@@ -110,6 +110,68 @@ test('clear errors for bad input and options', async () => {
   assert.throws(() => resizeSync('a string'), /Buffer, Uint8Array or ArrayBuffer/);
 });
 
+// Pixels of an uncompressed BMP (what we write): [[r,g,b,a?], ...] row by row from the top.
+function bmpPixels(b) {
+  const dv = new DataView(b.buffer, b.byteOffset, b.byteLength);
+  const off = dv.getUint32(10, true), w = dv.getInt32(18, true), hRaw = dv.getInt32(22, true), bpp = dv.getUint16(28, true) / 8;
+  const h = Math.abs(hRaw), stride = Math.ceil((w * bpp) / 4) * 4, rows = [];
+  for (let y = 0; y < h; y++) {
+    const row = off + (hRaw > 0 ? h - 1 - y : y) * stride;
+    for (let x = 0; x < w; x++) { const i = row + x * bpp; rows.push(bpp === 4 ? [b[i + 2], b[i + 1], b[i], b[i + 3]] : [b[i + 2], b[i + 1], b[i]]); }
+  }
+  return { w, h, px: (x, y) => rows[y * w + x] };
+}
+const pick = (m) => ({ width: m.width, height: m.height });
+const solid = (w, h, rgba) => rgbaPng(w, h, () => rgba);
+
+test('rotate: quarter turns swap the box like sharp, other angles grow the canvas', async () => {
+  assert.deepEqual(pick(metadata(await resize(jpg, { width: 300, rotate: 90 }))), { width: 300, height: 450 });
+  assert.deepEqual(pick(metadata(await resize(jpg, { width: 300, rotate: -270 }))), { width: 300, height: 450 });
+  assert.deepEqual(pick(metadata(await resize(jpg, { width: 300, rotate: 180 }))), { width: 300, height: 200 });
+  const r = metadata(await resize(jpg, { width: 300, rotate: 45, format: 'png', background: '#0000' }));
+  assert.deepEqual([r.width, r.height, r.hasAlpha], [354, 354, true]);
+  // A 2x1 red|blue strip turned 90° clockwise: red on top.
+  const strip = rgbaPng(2, 1, (x) => (x ? [0, 0, 255, 255] : [255, 0, 0, 255]));
+  const t = bmpPixels(await resize(strip, { rotate: 90, format: 'bmp' }));
+  assert.deepEqual([t.w, t.h, t.px(0, 0).slice(0, 3), t.px(0, 1).slice(0, 3)], [1, 2, [255, 0, 0], [0, 0, 255]]);
+});
+
+test('flip, flop, grayscale and colour adjustments', async () => {
+  const strip = rgbaPng(2, 2, (x, y) => [x ? 255 : 0, y ? 255 : 0, 100, 255]);
+  const at = async (o, x, y) => bmpPixels(await resize(strip, { ...o, format: 'bmp' })).px(x, y).slice(0, 3);
+  assert.deepEqual(await at({ flop: true }, 0, 0), [255, 0, 100]);
+  assert.deepEqual(await at({ flip: true }, 0, 0), [0, 255, 100]);
+  const [r, g, b] = await at({ grayscale: true }, 1, 0);
+  assert.ok(r === g && g === b, `${r},${g},${b}`);
+  assert.deepEqual(await at({ brightness: 0 }, 1, 1), [0, 0, 0]);
+  assert.deepEqual(await at({ contrast: 0 }, 1, 1), [128, 128, 128]);
+  assert.deepEqual(await at({ hue: 360, saturation: 1, brightness: 1 }, 1, 0), [255, 0, 100]);
+});
+
+test('blur and sharpen change the image; bad values are rejected', async () => {
+  const plain = await resize(jpg, { width: 200, format: 'png' });
+  assert.notDeepEqual(await resize(jpg, { width: 200, format: 'png', blur: 3 }), plain);
+  assert.notDeepEqual(await resize(jpg, { width: 200, format: 'png', sharpen: 1 }), plain);
+  await assert.rejects(resize(jpg, { blur: 0 }), /blur must be a positive number/);
+  await assert.rejects(resize(jpg, { brightness: -1 }), /brightness must be 0 or more/);
+  await assert.rejects(resize(jpg, { rotate: 30, background: 'red' }), /bad colour/);
+});
+
+test('composite: overlays by gravity or position, with opacity and transparency', async () => {
+  const base = solid(4, 4, [255, 0, 0, 255]);
+  const dot = solid(2, 2, [0, 0, 255, 255]);
+  const out = async (composite) => bmpPixels(await resize(base, { format: 'bmp', composite }));
+  const se = await out([{ input: dot, gravity: 'southeast' }]);
+  assert.deepEqual([se.px(3, 3).slice(0, 3), se.px(0, 0).slice(0, 3), se.px(1, 1).slice(0, 3)], [[0, 0, 255], [255, 0, 0], [255, 0, 0]]);
+  const at = await out([{ input: dot, left: 3, top: -1 }]); // clipped to the canvas
+  assert.deepEqual([at.px(3, 0).slice(0, 3), at.px(2, 0).slice(0, 3)], [[0, 0, 255], [255, 0, 0]]);
+  const half = await out([{ input: dot, opacity: 0.5 }]);
+  assert.deepEqual(half.px(1, 1).slice(0, 3), [128, 0, 128]);
+  const clear = await out([{ input: solid(2, 2, [0, 0, 255, 0]) }]);
+  assert.deepEqual(clear.px(1, 1).slice(0, 3), [255, 0, 0]);
+  await assert.rejects(resize(base, { composite: [{ input: dot, gravity: 'middle' }] }), /unknown gravity/);
+});
+
 test('accepts ArrayBuffer and Uint8Array views', async () => {
   const view = new Uint8Array(jpg.buffer, jpg.byteOffset, jpg.byteLength);
   const ab = view.slice().buffer;
