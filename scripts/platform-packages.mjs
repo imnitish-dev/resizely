@@ -24,8 +24,10 @@ for (const file of fs.readdirSync('native').filter((f) => f.endsWith('.node'))) 
     cpu: [cpu],
     ...(libc[abi] && { libc: [libc[abi]] }),
     main: file,
-    files: [file, 'LICENSE', 'THIRD-PARTY-NOTICES.md', 'THIRD-PARTY-LICENSES.md'],
+    files: [file, 'README.md', 'LICENSE', 'THIRD-PARTY-NOTICES.md', 'THIRD-PARTY-LICENSES.md'],
   }, null, 2) + '\n');
+  // npm shows this page (and an `npm i` line) for every package: point people to the real one.
+  fs.writeFileSync(`${dir}/README.md`, `# ${name}\n\n**Don't install this directly.** Install [resizely](https://www.npmjs.com/package/resizely):\n\n\`\`\`sh\nnpm install resizely\n\`\`\`\n\nThis package holds resizely's native binary for ${target}. npm installs it automatically on matching machines, as an optional dependency of resizely.\n`);
   pkg.optionalDependencies[name] = pkg.version;
   console.log(dir);
 }
