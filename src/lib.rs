@@ -4,6 +4,7 @@
 //! produces a 1/2, 1/4 or 1/8 size image directly, so most pixels are never made) and SIMD
 //! resizing; memory stays low because the full-size image usually never exists.
 
+mod anim;
 mod ops;
 #[cfg(any(target_arch = "wasm32", test))]
 mod wasm_libc;
@@ -177,6 +178,10 @@ pub struct Options {
     pub quality: u8,
     /// Largest output in bytes. JPEG, WebP and AVIF pick the highest quality (up to `quality`) that fits.
     pub max_size: Option<u32>,
+    /// Keep EXIF (camera, date, GPS…) in JPEG, PNG, WebP and AVIF output; orientation is reset to upright.
+    pub keep_metadata: bool,
+    /// Resize every frame of an animated GIF or WebP (output must be GIF or WebP); otherwise the first frame.
+    pub animated: bool,
     #[serde(flatten)]
     pub edits: ops::Edits,
     /// Bytes that edits refer to by range (overlay images), sent next to the JSON.
@@ -193,6 +198,8 @@ impl Default for Options {
             format: None,
             quality: 80,
             max_size: None,
+            keep_metadata: false,
+            animated: false,
             edits: Default::default(),
             extra: Vec::new(),
         }
@@ -348,6 +355,7 @@ fn exif(b: &[u8], format: Format) -> Option<&[u8]> {
             None
         }
         Format::Webp => webp_chunk(b, b"EXIF").map(strip),
+        Format::Heic | Format::Avif => heif_exif(b).map(strip),
         _ => None,
     }
 }
@@ -380,6 +388,38 @@ fn exif_orientation(t: &[u8]) -> u8 {
     } else {
         find().unwrap_or(1)
     }
+}
+
+/// EXIF of any input, for `keepMetadata`.
+fn exif_owned(b: &[u8], format: Format) -> Option<Vec<u8>> {
+    exif(b, format)
+        .map(<[u8]>::to_vec)
+        .or_else(|| codec(b, format).ok()?.exif_metadata().ok().flatten())
+}
+
+/// Set orientation (0x0112 in IFD0) to 1: the output pixels are already upright.
+fn exif_upright(mut t: Vec<u8>) -> Vec<u8> {
+    let le = t.starts_with(b"II");
+    let rd = |t: &[u8], at: usize, n: usize| -> Option<usize> {
+        let s = t.get(at..at + n)?;
+        Some(if le {
+            s.iter().rev().fold(0, |a, &c| a << 8 | c as usize)
+        } else {
+            s.iter().fold(0, |a, &c| a << 8 | c as usize)
+        })
+    };
+    let find = |t: &[u8]| -> Option<usize> {
+        let ifd = rd(t, 4, 4)?;
+        (0..rd(t, ifd, 2)?)
+            .map(|e| ifd + 2 + e * 12)
+            .find(|&at| rd(t, at, 2) == Some(0x0112))
+    };
+    if let Some(at) = find(&t) {
+        if let Some(v) = t.get_mut(at + 8..at + 10) {
+            v.copy_from_slice(&if le { [1, 0] } else { [0, 1] });
+        }
+    }
+    t
 }
 
 /// Rotate/flip pixels from stored to displayed orientation (EXIF values 2–8).
@@ -539,7 +579,11 @@ fn decode(input: &[u8], need: impl Fn(u32, u32) -> Result<(u32, u32)>) -> Result
             let (w, h, _, animated) = webp_codec::info(input)?;
             check_size(w as u64, h as u64)?;
             if animated {
-                return Err("animated WebP is not supported".into());
+                // ponytail: decodes every frame to keep the first; a single-frame demux call if this shows up in profiles
+                let first = anim::decode(input, Format::Webp)?.and_then(|f| f.into_iter().next());
+                return first
+                    .map(|f| f.px)
+                    .ok_or_else(|| "invalid animated WebP".into());
             }
             let (nw, nh) = need(w, h)?;
             let k = (w / nw.max(1)).min(h / nh.max(1)).max(1);
@@ -603,25 +647,80 @@ fn decode(input: &[u8], need: impl Fn(u32, u32) -> Result<(u32, u32)>) -> Result
 }
 
 /// The ICC profile of a HEIF/AVIF file: `meta` → `iprp` → `ipco` → `colr` of type `prof`/`rICC`.
+/// (type, body) of each ISO-BMFF box in `b`.
+fn heif_boxes(mut b: &[u8]) -> impl Iterator<Item = (&[u8], &[u8])> {
+    std::iter::from_fn(move || {
+        let size = u32::from_be_bytes(b.get(0..4)?.try_into().ok()?) as usize;
+        let size = if size == 0 { b.len() } else { size }; // 0 = to end of file
+        let (head, rest) = (b.get(4..8)?, b.get(8..size)?);
+        b = &b[size..];
+        Some((head, rest))
+    })
+}
+fn heif_child<'a>(b: &'a [u8], t: &[u8]) -> Option<&'a [u8]> {
+    heif_boxes(b).find(|(n, _)| *n == t).map(|(_, body)| body)
+}
+
 fn heif_icc(b: &[u8]) -> Option<Vec<u8>> {
-    // (type, body) of each box in `b`.
-    fn boxes(mut b: &[u8]) -> impl Iterator<Item = (&[u8], &[u8])> {
-        std::iter::from_fn(move || {
-            let size = u32::from_be_bytes(b.get(0..4)?.try_into().ok()?) as usize;
-            let size = if size == 0 { b.len() } else { size }; // 0 = to end of file
-            let (head, rest) = (b.get(4..8)?, b.get(8..size)?);
-            b = &b[size..];
-            Some((head, rest))
-        })
-    }
-    fn child<'a>(b: &'a [u8], t: &[u8]) -> Option<&'a [u8]> {
-        boxes(b).find(|(n, _)| *n == t).map(|(_, body)| body)
-    }
-    let meta = child(b, b"meta")?.get(4..)?; // full box: skip version + flags
-    let ipco = child(child(meta, b"iprp")?, b"ipco")?;
-    boxes(ipco)
+    let meta = heif_child(b, b"meta")?.get(4..)?; // full box: skip version + flags
+    let ipco = heif_child(heif_child(meta, b"iprp")?, b"ipco")?;
+    heif_boxes(ipco)
         .filter(|(n, _)| *n == b"colr")
         .find_map(|(_, c)| matches!(c.get(0..4)?, b"prof" | b"rICC").then(|| c[4..].to_vec()))
+}
+
+/// The Exif item of a HEIC/AVIF file: `iinf` names it, `iloc` says where its bytes are.
+fn heif_exif(b: &[u8]) -> Option<&[u8]> {
+    let n = |s: &[u8], at: usize, len: usize| -> Option<usize> {
+        Some(
+            s.get(at..at + len)?
+                .iter()
+                .fold(0, |a, &c| a << 8 | c as usize),
+        )
+    };
+    let meta = heif_child(b, b"meta")?.get(4..)?;
+    let iinf = heif_child(meta, b"iinf")?;
+    let id =
+        heif_boxes(iinf.get(if *iinf.first()? == 0 { 6 } else { 8 }..)?).find_map(|(t, e)| {
+            let v = *e.first()?;
+            let (id, at) = if v >= 3 {
+                (n(e, 4, 4)?, 8)
+            } else {
+                (n(e, 4, 2)?, 6)
+            };
+            (t == b"infe" && v >= 2 && e.get(at + 2..at + 6)? == b"Exif").then_some(id)
+        })?;
+    let l = heif_child(meta, b"iloc")?;
+    let v = *l.first()?;
+    let (os, ls, bs) = (
+        (l.get(4)? >> 4) as usize,
+        (l[4] & 15) as usize,
+        (l.get(5)? >> 4) as usize,
+    );
+    let is = if v >= 1 { (l[5] & 15) as usize } else { 0 };
+    let idn = if v < 2 { 2 } else { 4 };
+    let (count, mut at) = (n(l, 6, idn)?, 6 + idn);
+    for _ in 0..count {
+        let item = n(l, at, idn)?;
+        at += idn;
+        let method = if v >= 1 {
+            at += 2;
+            n(l, at - 2, 2)? & 15
+        } else {
+            0
+        };
+        let base = n(l, at + 2, bs)?; // after data_reference_index
+        at += 2 + bs;
+        let extents = n(l, at, 2)?;
+        at += 2;
+        let (off, len) = (n(l, at + is, os)?, n(l, at + is + os, ls)?);
+        at += extents * (is + os + ls);
+        if item == id && method == 0 {
+            let data = b.get(base + off..base + off + len)?;
+            return data.get(4 + n(data, 0, 4)?..); // skip the offset to the TIFF header
+        }
+    }
+    None
 }
 
 /// AVIF decoding uses rav1d, which needs a libc, so it is native-only for now.
@@ -915,6 +1014,39 @@ fn resize(p: Pixels, w: u32, h: u32, fit: Fit) -> Result<Pixels> {
     })
 }
 
+/// Append an EXIF chunk, switching a simple WebP to the extended (VP8X) layout if needed.
+fn webp_add_exif(webp: Vec<u8>, exif: &[u8], w: u32, h: u32, alpha: bool) -> Vec<u8> {
+    let mut body = webp[12..].to_vec();
+    if body.starts_with(b"VP8X") {
+        body[8] |= 0x08;
+    } else {
+        let (w, h) = ((w - 1).to_le_bytes(), (h - 1).to_le_bytes());
+        let flags = 0x08 | if alpha { 0x10 } else { 0 };
+        let vp8x = [
+            b"VP8X",
+            &10u32.to_le_bytes()[..],
+            &[flags, 0, 0, 0],
+            &w[..3],
+            &h[..3],
+        ]
+        .concat();
+        body = [vp8x, body].concat();
+    }
+    body.extend_from_slice(b"EXIF");
+    body.extend_from_slice(&(exif.len() as u32).to_le_bytes());
+    body.extend_from_slice(exif);
+    if exif.len() % 2 == 1 {
+        body.push(0);
+    }
+    [
+        b"RIFF",
+        &(body.len() as u32 + 4).to_le_bytes()[..],
+        b"WEBP",
+        &body,
+    ]
+    .concat()
+}
+
 /// A chunk (ICCP, EXIF…) of a RIFF WebP file.
 fn webp_chunk<'a>(b: &'a [u8], tag: &[u8; 4]) -> Option<&'a [u8]> {
     let mut i = 12;
@@ -1003,7 +1135,7 @@ fn color_type(p: &Pixels) -> image::ExtendedColorType {
     }
 }
 
-fn encode(p: &Pixels, format: Format, quality: u8) -> Result<Vec<u8>> {
+fn encode(p: &Pixels, format: Format, quality: u8, exif: Option<&[u8]>) -> Result<Vec<u8>> {
     let mut out = Vec::new();
     match format {
         Format::Jpeg => {
@@ -1020,21 +1152,32 @@ fn encode(p: &Pixels, format: Format, quality: u8) -> Result<Vec<u8>> {
             };
             let mut e = jpeg_encoder::Encoder::new(&mut out, quality);
             e.set_optimized_huffman_tables(true); // per-image tables, as sharp/libjpeg do: smaller files, same pixels
+            if let Some(t) = exif.filter(|t| t.len() <= 65527) {
+                e.add_app_segment(1, [b"Exif\0\0", t].concat())
+                    .map_err(|e| e.to_string())?;
+            }
             e.encode(rgb, w, h, jpeg_encoder::ColorType::Rgb)
                 .map_err(|e| e.to_string())?;
         }
         Format::Png => {
-            let mut e = png::Encoder::new(&mut out, p.w, p.h);
-            e.set_color(if p.channels == 4 {
+            let mut info = png::Info::with_size(p.w, p.h);
+            info.color_type = if p.channels == 4 {
                 png::ColorType::Rgba
             } else {
                 png::ColorType::Rgb
-            });
+            };
+            info.exif_metadata = exif.map(Into::into);
+            let e = png::Encoder::with_info(&mut out, info).map_err(|e| e.to_string())?;
             e.write_header()
                 .and_then(|mut w| w.write_image_data(&p.data))
                 .map_err(|e| e.to_string())?;
         }
-        Format::Webp => out = webp_codec::encode(&p.data, p.w, p.h, p.channels, quality)?,
+        Format::Webp => {
+            out = webp_codec::encode(&p.data, p.w, p.h, p.channels, quality)?;
+            if let Some(t) = exif {
+                out = webp_add_exif(out, t, p.w, p.h, p.channels == 4);
+            }
+        }
         Format::Avif => {
             use rgb::FromSlice;
             // Speed 6 of 1–10: close to sharp's default effort for a fraction of the time.
@@ -1042,6 +1185,10 @@ fn encode(p: &Pixels, format: Format, quality: u8) -> Result<Vec<u8>> {
                 .with_quality(quality as f32)
                 .with_alpha_quality(quality as f32)
                 .with_speed(6);
+            let enc = match exif {
+                Some(t) => enc.with_exif(t),
+                None => enc,
+            };
             let (w, h) = (p.w as usize, p.h as usize);
             let r = if p.channels == 4 {
                 enc.encode_rgba(ravif::Img::new(p.data.as_rgba(), w, h))
@@ -1134,13 +1281,48 @@ pub fn transform(input: &[u8], o: &Options) -> Result<Vec<u8>> {
         };
         Ok(((sw as f64 * s).ceil() as u32, (sh as f64 * s).ceil() as u32))
     };
-    let px = decode(input, need)?;
     // Sizes come from the original dimensions, so shrink-on-load can't change the result.
     let (w, h) = target_size(sw, sh, b)?;
+    let exif = o
+        .keep_metadata
+        .then(|| exif_owned(input, info.format))
+        .flatten()
+        .map(exif_upright);
+    if o.animated && matches!(out_format, Format::Gif | Format::Webp) {
+        if let Some(frames) = anim::decode(input, info.format)? {
+            let frames = frames
+                .into_iter()
+                .map(|f| {
+                    let px = orient(resize(f.px, w, h, o.fit)?, info.orientation);
+                    Ok(anim::Frame {
+                        px: ops::apply(px, &o.edits, &o.extra)?,
+                        ms: f.ms,
+                    })
+                })
+                .collect::<Result<Vec<_>>>()?;
+            let (w, h) = (frames[0].px.w, frames[0].px.h);
+            return fit_max_size(o, out_format, (w, h), |q| {
+                anim::encode(&frames, out_format, q)
+            });
+        }
+    }
+    let px = decode(input, need)?;
     let mut px = orient(resize(px, w, h, o.fit)?, info.orientation);
     to_srgb(&mut px);
     let px = ops::apply(px, &o.edits, &o.extra)?;
-    let out = encode(&px, out_format, o.quality)?;
+    fit_max_size(o, out_format, (px.w, px.h), |q| {
+        encode(&px, out_format, q, exif.as_deref())
+    })
+}
+
+/// Encode at `quality`; with `maxSize`, binary-search the highest quality that fits.
+fn fit_max_size(
+    o: &Options,
+    format: Format,
+    (w, h): (u32, u32),
+    encode: impl Fn(u8) -> Result<Vec<u8>>,
+) -> Result<Vec<u8>> {
+    let out = encode(o.quality)?;
     let Some(max) = o.max_size.map(|m| m as usize) else {
         return Ok(out);
     };
@@ -1149,20 +1331,18 @@ pub fn transform(input: &[u8], o: &Options) -> Result<Vec<u8>> {
     }
     let too_big = || {
         format!(
-            "can't fit {}x{} {} in {max} bytes; use a smaller width/height",
-            px.w,
-            px.h,
-            out_format.name()
+            "can't fit {w}x{h} {} in {max} bytes; use a smaller width/height",
+            format.name()
         )
     };
-    if !matches!(out_format, Format::Jpeg | Format::Webp | Format::Avif) {
+    if !matches!(format, Format::Jpeg | Format::Webp | Format::Avif) {
         return Err(too_big());
     }
     // Size grows with quality, so binary-search the highest quality that fits.
     let (mut lo, mut hi, mut best) = (1, o.quality - 1, None);
     while lo <= hi {
         let q = lo + (hi - lo) / 2;
-        let b = encode(&px, out_format, q)?;
+        let b = encode(q)?;
         if b.len() <= max {
             best = Some(b);
             lo = q + 1;

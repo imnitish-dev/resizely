@@ -172,6 +172,49 @@ test('composite: overlays by gravity or position, with opacity and transparency'
   await assert.rejects(resize(base, { composite: [{ input: dot, gravity: 'middle' }] }), /unknown gravity/);
 });
 
+test('keepMetadata: EXIF kept with orientation reset to upright; dropped by default', async () => {
+  const rotated = withOrientation(jpg, 6);
+  const tiff = Buffer.from('II*\0', 'latin1');
+  for (const format of ['jpeg', 'png', 'webp', 'avif']) {
+    const out = Buffer.from(await resize(rotated, { width: 100, format, keepMetadata: true }));
+    assert.ok(out.includes(tiff), `${format} has EXIF`);
+    const m = metadata(out);
+    assert.deepEqual([m.width, m.height, m.orientation], [100, 150, 1], format);
+    assert.ok(!Buffer.from(await resize(rotated, { width: 100, format })).includes(tiff), `${format} drops EXIF by default`);
+  }
+  for (const f of backend === 'wasm' ? ['small.heic'] : ['small.heic', 'small.avif']) { // no AVIF decoding in WASM yet
+    const out = Buffer.from(await resize(fixture(f), { format: 'jpeg', keepMetadata: true }));
+    assert.ok(out.includes(Buffer.from('Exif\0\0', 'latin1')), `${f} EXIF carried into JPEG`);
+  }
+});
+
+// Frame durations in ms of an animated GIF (graphic control extensions) or WebP (ANMF chunks).
+function frameDurations(b) {
+  b = Buffer.from(b);
+  const out = [];
+  if (b.subarray(0, 3).toString() === 'GIF') {
+    for (let i = b.indexOf(Buffer.from([0x21, 0xf9, 0x04])); i >= 0; i = b.indexOf(Buffer.from([0x21, 0xf9, 0x04]), i + 1)) out.push(b.readUInt16LE(i + 4) * 10);
+  } else {
+    for (let i = b.indexOf('ANMF'); i >= 0; i = b.indexOf('ANMF', i + 1)) out.push(b.readUIntLE(i + 8 + 12, 3));
+  }
+  return out;
+}
+
+test('animated GIF and WebP: every frame resized, durations kept', async () => {
+  for (const input of [fixture('anim.gif'), fixture('anim.webp')]) {
+    for (const format of ['gif', 'webp']) {
+      const out = await resize(input, { width: 20, format, animated: true });
+      assert.deepEqual(frameDurations(out), [100, 200, 300], `${metadata(input).format} -> ${format}`);
+      assert.deepEqual(pick(metadata(out)), { width: 20, height: 10 });
+    }
+    // Without `animated`, or to a still format: the first frame.
+    assert.deepEqual(frameDurations(await resize(input, { width: 20, format: 'webp' })), []);
+    assert.deepEqual(bmpPixels(await resize(input, { width: 20, format: 'bmp' })).px(5, 5).slice(0, 3), [255, 0, 0]);
+  }
+  const edited = await resize(fixture('anim.gif'), { width: 20, format: 'gif', animated: true, rotate: 90 });
+  assert.deepEqual(pick(metadata(edited)), { width: 20, height: 40 });
+});
+
 test('accepts ArrayBuffer and Uint8Array views', async () => {
   const view = new Uint8Array(jpg.buffer, jpg.byteOffset, jpg.byteLength);
   const ab = view.slice().buffer;
@@ -238,7 +281,7 @@ test('CLI converts a folder', { skip: process.env.RESIZELY_FORCE_WASM && 'CLI is
   const { fileURLToPath } = await import('node:url');
   const cli = fileURLToPath(new URL('../bin/resizely.js', import.meta.url));
   const log = execFileSync(process.execPath, [cli, fileURLToPath(new URL('fixtures', import.meta.url)), '-w', '40', '-f', 'webp', '-o', out], { encoding: 'utf8' });
-  assert.match(log, /^11 converted/);
+  assert.match(log, /^13 converted/);
   assert.equal(metadata(fs.readFileSync(`${out}/small.heic.webp`)).width, 40);
   fs.rmSync(out, { recursive: true });
 });

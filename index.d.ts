@@ -22,6 +22,10 @@ export interface ResizeOptions {
    * that fits; rejects if even quality 1 is too big, or if another format is over the limit.
    */
   maxSize?: number;
+  /** Keep EXIF (camera, date, GPS…) in JPEG, PNG, WebP and AVIF output; orientation is reset to upright. */
+  keepMetadata?: boolean;
+  /** Resize every frame of an animated GIF or WebP (output GIF or WebP); otherwise only the first frame. */
+  animated?: boolean;
 
   // Edits, applied in this order after resizing. Colour edits work like the CSS filters of the same names.
 

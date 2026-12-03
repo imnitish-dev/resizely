@@ -58,10 +58,11 @@ Folders are read one level deep. A file that fails is reported and skipped; the 
 
 | | Read | Write |
 |---|---|---|
-| JPEG, PNG, WebP | ✓ | ✓ |
+| JPEG, PNG | ✓ | ✓ |
+| WebP (incl. animated) | ✓ | ✓ |
 | AVIF | ✓ (native; not yet in WebAssembly) | ✓ |
 | HEIC / HEIF (iPhone photos) | ✓ | — |
-| GIF | ✓ (first frame) | ✓ |
+| GIF (incl. animated) | ✓ | ✓ |
 | TIFF, BMP, ICO, QOI | ✓ | ✓ |
 | JPEG XL | ✓ | — |
 | PNM (PPM, PGM, PBM, PAM) | ✓ | — |
@@ -80,6 +81,8 @@ Native builds do the work off the main thread. `resizeSync(input, options?)` doe
 | `fit` | `'cover'` | With both sides set: `'cover'` fills the box and crops the overflow from the centre, `'inside'` fits within it, `'fill'` stretches. Same meaning as sharp. |
 | `format` | input's format | `'jpeg'`, `'png'`, `'webp'`, `'avif'`, `'gif'`, `'tiff'`, `'bmp'`, `'ico'` or `'qoi'`. |
 | `quality` | `80` | 1–100, for JPEG, WebP and AVIF. |
+| `keepMetadata` | `false` | Keep EXIF (camera, date, GPS…) in JPEG, PNG, WebP and AVIF output, including from iPhone HEIC. The orientation tag is reset, since the pixels are already upright. |
+| `animated` | `false` | Resize every frame of an animated GIF or WebP, keeping each frame's timing. Output must be GIF or WebP; otherwise the first frame is used. Edits apply to every frame. |
 | `maxSize` | none | Largest output in bytes. JPEG, WebP and AVIF use the highest quality (up to `quality`) that fits, found by binary search (up to 7 encodes). Rejects if even quality 1 is too big; other formats reject when over. |
 
 #### Edits
@@ -95,7 +98,7 @@ Applied after resizing, in this order. Colour edits use the same maths as the CS
 | `hue`, `grayscale` | Degrees around the colour wheel; black and white. | `{ hue: 90 }`, `{ grayscale: true }` |
 | `composite` | Images drawn on top, in order: `{ input, gravity?, left?, top?, opacity? }`. Any readable format; transparency is respected. | `{ composite: [{ input: logo, gravity: 'southeast', opacity: 0.7 }] }` |
 
-Output has no metadata (EXIF, GPS location and so on are dropped), is upright, and is in sRGB. JPEG output puts transparent areas on white.
+Output is upright and in sRGB. Metadata (EXIF, GPS location and so on) is dropped unless you set `keepMetadata`. JPEG output puts transparent areas on white.
 
 ### `resizeMany(inputs, options?)` → `Promise<Array<Uint8Array | Error>>`
 

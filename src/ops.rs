@@ -236,7 +236,7 @@ fn colour(p: &mut Pixels, e: &Edits) {
     }
 }
 
-fn rgba(p: &Pixels) -> Vec<u8> {
+pub fn rgba(p: &Pixels) -> Vec<u8> {
     if p.channels == 4 {
         return p.data.clone();
     }
