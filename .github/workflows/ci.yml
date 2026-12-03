@@ -118,6 +118,7 @@ jobs:
           - { host: ubuntu-latest, node: 20 }
           - { host: ubuntu-latest, node: 22 }
           - { host: ubuntu-latest, node: 24 }
+          - { host: ubuntu-latest, node: 26 }
           - { host: ubuntu-24.04-arm, node: 22 }
           - { host: windows-latest, node: 22 }
     steps:
