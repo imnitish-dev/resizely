@@ -11,7 +11,7 @@ export interface ResizeOptions {
    */
   fit?: 'cover' | 'inside' | 'fill';
   /**
-   * Output format. Defaults to the input's format (HEIC, JPEG XL and PNM, which can only be read,
+   * Output format. Defaults to the input's format (HEIC, JPEG XL, PNM, SVG and PDF, which can only be read,
    * default to JPEG, or PNG when the image has transparency). JPEG output puts transparent areas on white.
    */
   format?: OutputFormat;
@@ -26,6 +26,8 @@ export interface ResizeOptions {
   keepMetadata?: boolean;
   /** Resize every frame of an animated GIF or WebP (output GIF or WebP); otherwise only the first frame. */
   animated?: boolean;
+  /** PDF page to render, from 0. Default 0. */
+  page?: number;
 
   // Edits, applied in this order after resizing. Colour edits work like the CSS filters of the same names.
 
@@ -70,7 +72,7 @@ export interface Overlay {
 }
 
 export type OutputFormat = 'jpeg' | 'jpg' | 'png' | 'webp' | 'avif' | 'gif' | 'tiff' | 'tif' | 'bmp' | 'ico' | 'qoi';
-export type InputFormat = 'jpeg' | 'png' | 'webp' | 'avif' | 'heic' | 'gif' | 'tiff' | 'bmp' | 'ico' | 'qoi' | 'pnm' | 'jxl';
+export type InputFormat = 'jpeg' | 'png' | 'webp' | 'avif' | 'heic' | 'gif' | 'tiff' | 'bmp' | 'ico' | 'qoi' | 'pnm' | 'jxl' | 'svg' | 'pdf';
 
 export interface Metadata {
   format: InputFormat;

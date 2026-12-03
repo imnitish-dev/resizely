@@ -1,6 +1,6 @@
 # resizely
 
-Resize and convert images: **JPEG, PNG, WebP, AVIF, HEIC, GIF, TIFF, BMP, ICO, QOI, PNM and JPEG XL**. As fast as sharp or up to 2× faster, with **up to 3.5× less memory**. It also runs where sharp can't: browsers, Deno, Bun and edge runtimes such as Cloudflare Workers. It reads iPhone HEIC photos, which sharp's standard install can't.
+Resize, convert and edit images: **JPEG, PNG, WebP, AVIF, HEIC, GIF, TIFF, BMP, ICO, QOI, PNM, JPEG XL, SVG and PDF**. As fast as sharp or up to 2× faster, with **up to 3.5× less memory**. It also runs where sharp can't: browsers, Deno, Bun and edge runtimes such as Cloudflare Workers. It reads iPhone HEIC photos, which sharp's standard install can't.
 
 - **Plug and play.** One function, no setup, no system libraries. TypeScript types included.
 - **Fast where it counts.** JPEG, PNG and WebP thumbnails are made while decoding, so the full-size image usually never exists in memory. Resizing uses SIMD, and TIFF strips decode on every core.
@@ -66,8 +66,12 @@ Folders are read one level deep. A file that fails is reported and skipped; the 
 | TIFF, BMP, ICO, QOI | ✓ | ✓ |
 | JPEG XL | ✓ | — |
 | PNM (PPM, PGM, PBM, PAM) | ✓ | — |
+| SVG | ✓ (rendered at the output size, so it stays sharp) | — |
+| PDF | ✓ (any page, on white) | — |
 
-The format is detected from the file's contents, never from its name. Inputs that can't be written (HEIC, JPEG XL, PNM) become JPEG by default, or PNG when they have transparency.
+The format is detected from the file's contents, never from its name. Inputs that can't be written (HEIC, JPEG XL, PNM, SVG, PDF) become JPEG by default, or PNG when they have transparency (SVG always does).
+
+SVG files are treated as untrusted: images they link to by path or URL are never loaded, only images embedded as `data:` URLs. SVG text uses the system's fonts natively; in WebAssembly there are none, so text needs fonts embedded in the SVG or converted to paths. PDF pages are 72 DPI at their natural size: set `width` or `height` for more detail. Encrypted PDFs aren't supported.
 
 ## API
 
@@ -83,6 +87,7 @@ Native builds do the work off the main thread. `resizeSync(input, options?)` doe
 | `quality` | `80` | 1–100, for JPEG, WebP and AVIF. |
 | `keepMetadata` | `false` | Keep EXIF (camera, date, GPS…) in JPEG, PNG, WebP and AVIF output, including from iPhone HEIC. The orientation tag is reset, since the pixels are already upright. |
 | `animated` | `false` | Resize every frame of an animated GIF or WebP, keeping each frame's timing. Output must be GIF or WebP; otherwise the first frame is used. Edits apply to every frame. |
+| `page` | `0` | PDF page to render, counting from 0. |
 | `maxSize` | none | Largest output in bytes. JPEG, WebP and AVIF use the highest quality (up to `quality`) that fits, found by binary search (up to 7 encodes). Rejects if even quality 1 is too big; other formats reject when over. |
 
 #### Edits

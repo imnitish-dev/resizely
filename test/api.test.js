@@ -2,6 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import fs from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import zlib from 'node:zlib';
 import { resize, resizeSync, resizeMany, metadata, backend } from 'resizely';
 
@@ -104,7 +105,8 @@ test('maxSize: highest quality that fits, clear error when nothing fits', async 
 test('clear errors for bad input and options', async () => {
   await assert.rejects(resize(Buffer.from('not an image'), { width: 10 }), /unsupported input/);
   await assert.rejects(resize(jpg.subarray(0, 300), { width: 10 }), /invalid JPEG/);
-  await assert.rejects(resize(jpg, { width: 10, format: 'svg' }), /unknown format/);
+  await assert.rejects(resize(jpg, { width: 10, format: 'xyz' }), /unknown format/);
+  await assert.rejects(resize(jpg, { width: 10, format: 'svg' }), /can be read but not written/);
   await assert.rejects(resize(jpg, { width: 10, fit: 'contain' }), /unknown fit/);
   await assert.rejects(resize(jpg, { width: 10, quality: 0 }), /quality/);
   assert.throws(() => resizeSync('a string'), /Buffer, Uint8Array or ArrayBuffer/);
@@ -213,6 +215,49 @@ test('animated GIF and WebP: every frame resized, durations kept', async () => {
   }
   const edited = await resize(fixture('anim.gif'), { width: 20, format: 'gif', animated: true, rotate: 90 });
   assert.deepEqual(pick(metadata(edited)), { width: 20, height: 40 });
+});
+
+// A PDF with one filled rectangle per page: [[width, height, [r, g, b]], ...] (sizes in points).
+function pdf(pages) {
+  const objs = ['<< /Type /Catalog /Pages 2 0 R >>', `<< /Type /Pages /Count ${pages.length} /Kids [${pages.map((_, i) => `${3 + i * 2} 0 R`).join(' ')}] >>`];
+  pages.forEach(([w, h, rgb], i) => {
+    const draw = `${rgb.map((c) => c / 255).join(' ')} rg 0 0 ${w} ${h} re f`;
+    objs.push(`<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${w} ${h}] /Contents ${4 + i * 2} 0 R >>`);
+    objs.push(`<< /Length ${draw.length} >>\nstream\n${draw}\nendstream`);
+  });
+  let out = '%PDF-1.4\n';
+  const at = objs.map((o, i) => { const pos = out.length; out += `${i + 1} 0 obj\n${o}\nendobj\n`; return pos; });
+  const xref = out.length;
+  out += `xref\n0 ${objs.length + 1}\n0000000000 65535 f \n${at.map((p) => `${String(p).padStart(10, '0')} 00000 n \n`).join('')}`;
+  out += `trailer\n<< /Size ${objs.length + 1} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`;
+  return Buffer.from(out, 'latin1');
+}
+
+test('SVG input renders sharp at the requested size, transparent by default', async () => {
+  const svg = Buffer.from('<?xml version="1.0"?>\n<svg xmlns="http://www.w3.org/2000/svg" width="100" height="50"><rect width="50" height="50" fill="#f00"/></svg>');
+  assert.deepEqual(metadata(svg), { format: 'svg', width: 100, height: 50, hasAlpha: true, orientation: 1 });
+  const out = await resize(svg, { width: 400 });
+  assert.deepEqual([metadata(out).format, ...Object.values(pick(metadata(out)))], ['png', 400, 200]);
+  const b = bmpPixels(await resize(svg, { width: 400, format: 'bmp' }));
+  assert.deepEqual([b.px(100, 100), b.px(300, 100)[3]], [[255, 0, 0, 255], 0]);
+});
+
+test('SVG never reads files it names (untrusted input)', async () => {
+  const file = fileURLToPath(new URL('fixtures/photo.png', import.meta.url));
+  const svg = Buffer.from(`<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="20" height="20"><image href="${file}" xlink:href="file://${file}" width="20" height="20"/></svg>`);
+  const b = bmpPixels(await resize(svg, { format: 'bmp' }));
+  assert.equal(b.px(10, 10)[3], 0);
+});
+
+test('PDF input: any page, rendered on white at the requested size', async () => {
+  const doc = pdf([[200, 100, [255, 0, 0]], [50, 100, [0, 0, 255]]]);
+  assert.deepEqual(metadata(doc), { format: 'pdf', width: 200, height: 100, hasAlpha: false, orientation: 1 });
+  const first = await resize(doc, { width: 800 });
+  assert.deepEqual([metadata(first).format, ...Object.values(pick(metadata(first)))], ['jpeg', 800, 400]);
+  assert.deepEqual(bmpPixels(await resize(doc, { width: 800, format: 'bmp' })).px(400, 200), [255, 0, 0]);
+  const second = bmpPixels(await resize(doc, { page: 1, height: 200, format: 'bmp' }));
+  assert.deepEqual([second.w, second.h, second.px(50, 100)], [100, 200, [0, 0, 255]]);
+  await assert.rejects(resize(doc, { page: 5 }), /page 5 doesn't exist: the PDF has 2/);
 });
 
 test('accepts ArrayBuffer and Uint8Array views', async () => {

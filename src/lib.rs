@@ -6,6 +6,7 @@
 
 mod anim;
 mod ops;
+mod vector;
 #[cfg(any(target_arch = "wasm32", test))]
 mod wasm_libc;
 
@@ -31,9 +32,11 @@ pub enum Format {
     Qoi,
     Pnm,
     Jxl,
+    Svg,
+    Pdf,
 }
 
-const FORMATS: &str = "jpeg, png, webp, avif, heic, gif, tiff, bmp, ico, qoi, pnm or jxl";
+const FORMATS: &str = "jpeg, png, webp, avif, heic, gif, tiff, bmp, ico, qoi, pnm, jxl, svg or pdf";
 
 impl Format {
     pub fn sniff(b: &[u8]) -> Result<Format> {
@@ -47,6 +50,10 @@ impl Format {
             Ok(Format::Jxl)
         } else if let Some(f) = Format::sniff_heif(b) {
             Ok(f)
+        } else if b.starts_with(b"%PDF-") {
+            Ok(Format::Pdf)
+        } else if Format::is_svg(b) {
+            Ok(Format::Svg)
         } else {
             use image::ImageFormat as I;
             match image::guess_format(b) {
@@ -59,6 +66,12 @@ impl Format {
                 _ => Err(format!("unsupported input: expected a {FORMATS} image")),
             }
         }
+    }
+    /// XML whose first kilobytes contain an `<svg` element.
+    fn is_svg(b: &[u8]) -> bool {
+        let head = String::from_utf8_lossy(&b[..b.len().min(4096)]);
+        let t = head.trim_start_matches('\u{feff}').trim_start();
+        t.starts_with('<') && t.contains("<svg")
     }
     /// AVIF and HEIC share the HEIF container; the `ftyp` brands say which codec is inside.
     fn sniff_heif(b: &[u8]) -> Option<Format> {
@@ -89,7 +102,7 @@ impl Format {
             "bmp" => Format::Bmp,
             "ico" => Format::Ico,
             "qoi" => Format::Qoi,
-            "heic" | "heif" | "jxl" | "pnm" => {
+            "heic" | "heif" | "jxl" | "pnm" | "svg" | "pdf" => {
                 return Err(format!("\"{s}\" can be read but not written: use jpeg, png, webp, avif, gif, tiff, bmp, ico or qoi"))
             }
             _ => return Err(format!("unknown format \"{s}\": use jpeg, png, webp, avif, gif, tiff, bmp, ico or qoi")),
@@ -109,6 +122,8 @@ impl Format {
             Format::Qoi => "qoi",
             Format::Pnm => "pnm",
             Format::Jxl => "jxl",
+            Format::Svg => "svg",
+            Format::Pdf => "pdf",
         }
     }
     /// Formats decoded and encoded through the `image` crate's codecs.
@@ -182,6 +197,8 @@ pub struct Options {
     pub keep_metadata: bool,
     /// Resize every frame of an animated GIF or WebP (output must be GIF or WebP); otherwise the first frame.
     pub animated: bool,
+    /// PDF page to render, from 0.
+    pub page: u32,
     #[serde(flatten)]
     pub edits: ops::Edits,
     /// Bytes that edits refer to by range (overlay images), sent next to the JSON.
@@ -200,6 +217,7 @@ impl Default for Options {
             max_size: None,
             keep_metadata: false,
             animated: false,
+            page: 0,
             edits: Default::default(),
             extra: Vec::new(),
         }
@@ -241,6 +259,11 @@ fn check_size(w: u64, h: u64) -> Result<()> {
 
 /// Reads dimensions without decoding pixels.
 pub fn metadata(input: &[u8]) -> Result<Info> {
+    metadata_page(input, 0)
+}
+
+/// `page` picks the PDF page (from 0); other formats ignore it.
+fn metadata_page(input: &[u8], page: usize) -> Result<Info> {
     let format = Format::sniff(input)?;
     let exif_o = || exif(input, format).map_or(1, exif_orientation);
     let (width, height, has_alpha, orientation) = match format {
@@ -277,6 +300,14 @@ pub fn metadata(input: &[u8]) -> Result<Info> {
                 a.alpha_item.is_some(),
                 1,
             )
+        }
+        Format::Svg => {
+            let (w, h) = vector::svg_size(input)?;
+            (w, h, true, 1)
+        }
+        Format::Pdf => {
+            let (w, h) = vector::pdf_size(input, page)?;
+            (w, h, false, 1)
         }
         // heif-oxide reports (and decodes to) the displayed orientation already.
         Format::Heic => {
@@ -493,8 +524,23 @@ fn cmyk_to_rgb(p: &[u8]) -> Vec<u8> {
 }
 
 /// Decode, asking the JPEG decoder for the smallest DCT scale that still covers `need`.
-fn decode(input: &[u8], need: impl Fn(u32, u32) -> Result<(u32, u32)>) -> Result<Pixels> {
+fn decode(
+    input: &[u8],
+    page: usize,
+    need: impl Fn(u32, u32) -> Result<(u32, u32)>,
+) -> Result<Pixels> {
     match Format::sniff(input)? {
+        // Vectors render at the needed size directly, up or down.
+        Format::Svg => {
+            let (w, h) = vector::svg_size(input)?;
+            let (nw, nh) = need(w.max(1), h.max(1))?;
+            vector::svg_render(input, nw.max(1), nh.max(1))
+        }
+        Format::Pdf => {
+            let (w, h) = vector::pdf_size(input, page)?;
+            let (nw, nh) = need(w.max(1), h.max(1))?;
+            vector::pdf_render(input, page, nw.max(1), nh.max(1))
+        }
         Format::Jpeg => {
             let mut d = jpeg_decoder::Decoder::new(input);
             d.read_info().map_err(|e| format!("invalid JPEG: {e}"))?;
@@ -1203,7 +1249,7 @@ fn encode(p: &Pixels, format: Format, quality: u8, exif: Option<&[u8]>) -> Resul
                 .encode(&p.data, p.w, p.h, color_type(p))
                 .map_err(|e| e.to_string())?;
         }
-        Format::Heic | Format::Jxl | Format::Pnm => {
+        Format::Heic | Format::Jxl | Format::Pnm | Format::Svg | Format::Pdf => {
             return Err(format!("{} output is not supported", format.name()))
         }
         f => {
@@ -1237,7 +1283,7 @@ fn encode(p: &Pixels, format: Format, quality: u8, exif: Option<&[u8]>) -> Resul
 /// Full-size, upright sRGB pixels (overlay images).
 fn load(input: &[u8]) -> Result<Pixels> {
     let info = metadata(input)?;
-    let mut p = orient(decode(input, |w, h| Ok((w, h)))?, info.orientation);
+    let mut p = orient(decode(input, 0, |w, h| Ok((w, h)))?, info.orientation);
     to_srgb(&mut p);
     Ok(p)
 }
@@ -1247,12 +1293,18 @@ pub fn transform(input: &[u8], o: &Options) -> Result<Vec<u8>> {
     if !(1..=100).contains(&o.quality) {
         return Err("quality must be between 1 and 100".into());
     }
-    let info = metadata(input)?;
+    let info = metadata_page(input, o.page as usize)?;
     // Formats that can't be written default to JPEG, or PNG when there is transparency.
     let out_format = match (o.format, info.format) {
         (Some(f), _) => f,
-        (None, Format::Heic | Format::Jxl | Format::Pnm) if info.has_alpha => Format::Png,
-        (None, Format::Heic | Format::Jxl | Format::Pnm) => Format::Jpeg,
+        (None, Format::Heic | Format::Jxl | Format::Pnm | Format::Svg | Format::Pdf)
+            if info.has_alpha =>
+        {
+            Format::Png
+        }
+        (None, Format::Heic | Format::Jxl | Format::Pnm | Format::Svg | Format::Pdf) => {
+            Format::Jpeg
+        }
         (None, f) => f,
     };
     // Sizes are for the image as displayed; the pixels are stored rotated when orientation >= 5,
@@ -1306,7 +1358,7 @@ pub fn transform(input: &[u8], o: &Options) -> Result<Vec<u8>> {
             });
         }
     }
-    let px = decode(input, need)?;
+    let px = decode(input, o.page as usize, need)?;
     let mut px = orient(resize(px, w, h, o.fit)?, info.orientation);
     to_srgb(&mut px);
     let px = ops::apply(px, &o.edits, &o.extra)?;

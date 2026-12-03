@@ -35,6 +35,9 @@ jxl-oxide = { version = "0.12", default-features = false, features = ["image"] }
 # libwebp, also in WASM: wasm-libc/ has the C headers and src/wasm_libc.rs the few C functions it calls.
 webp = { version = "0.3", default-features = false }
 libwebp-sys = "0.9" # for scaled decoding (shrink-on-load), which the webp crate does not expose
+# SVG and PDF input: pure Rust, so the WASM build reads them too. No file access from SVGs (see vector.rs).
+resvg = { version = "0.50", default-features = false, features = ["text", "system-fonts", "raster-images"] }
+hayro = { version = "0.9", default-features = false, features = ["embed-fonts"] }
 
 # Native: multithreaded JPEG decoding.
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
