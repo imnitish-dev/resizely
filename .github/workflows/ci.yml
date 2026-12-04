@@ -50,8 +50,9 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { host: macos-latest, target: aarch64-apple-darwin }
-          - { host: macos-latest, target: x86_64-apple-darwin }
+          # Both Mac builds on one runner (Apple Silicon cross-compiles Intel): GitHub's free Mac
+          # runners are scarce, and a second Mac job kept being cancelled before it got one.
+          - { host: macos-latest, target: aarch64-apple-darwin, also: x86_64-apple-darwin }
           - { host: ubuntu-latest, target: x86_64-unknown-linux-gnu, flags: --use-napi-cross }
           - { host: ubuntu-24.04-arm, target: aarch64-unknown-linux-gnu }
           - { host: ubuntu-latest, target: x86_64-unknown-linux-musl, flags: -x }
@@ -61,14 +62,14 @@ jobs:
       - uses: actions/setup-node@v7
         with: { node-version: 22 }
       - uses: dtolnay/rust-toolchain@stable
-        with: { targets: '${{ matrix.target }}' }
+        with: { targets: '${{ matrix.target }},${{ matrix.also || matrix.target }}' }
       - if: matrix.flags == '-x'
         run: python3 -m pip install --user --break-system-packages ziglang # zig for cargo-zigbuild, from PyPI's CDN (setup-zig's mirrors can hang)
       - if: matrix.flags == '-x'
         uses: taiki-e/install-action@v2
         with: { tool: cargo-zigbuild }
       - name: nasm, for the AVIF codecs' x86 assembly
-        if: startsWith(matrix.target, 'x86_64')
+        if: startsWith(matrix.target, 'x86_64') || startsWith(matrix.also, 'x86_64')
         shell: bash
         run: |
           case "$RUNNER_OS" in
@@ -80,6 +81,8 @@ jobs:
       - run: npx napi build --platform --release --features napi --output-dir native --target ${{ matrix.target }} ${{ matrix.flags }}
         # libwebp is C99; napi-rs's cross GCC for linux-x64-gnu defaults to C89.
         env: { CFLAGS_x86_64_unknown_linux_gnu: -std=gnu99 }
+      - if: matrix.also
+        run: npx napi build --platform --release --features napi --output-dir native --target ${{ matrix.also }}
       - uses: actions/upload-artifact@v7
         with:
           name: native-${{ matrix.target }}
